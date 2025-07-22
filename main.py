@@ -6,6 +6,7 @@ from langchain.text_splitter import RecursiveCharacterTextSplitter
 from sentence_transformers import SentenceTransformer
 import chromadb
 from chromadb.config import Settings
+import re
 
 # Load API key from .env
 load_dotenv()
@@ -17,18 +18,38 @@ LANGUAGE_MODEL = os.getenv("LANGUAGE_MODEL")
 url = "https://finance.yahoo.com"
 payload = {
     "url": url,
-    "output": "markdown",
-    "crawl": False
+}
+
+headers = {
+    "Authorization": f"Bearer {FIRECRAWL_API_KEY}",
+    "Content-Type": "application/json"
 }
 
 response = requests.post(
     "https://api.firecrawl.dev/v1/scrape",
-    headers={"Authorization": f"Bearer {FIRECRAWL_API_KEY}"},
+    headers=headers,
     json=payload
 )
-markdown_data = response.json()["content"]
+data = response.json()
 
-# --- Step 2: Split and Embed ---
+if "content" not in data:
+    print("Response:\n", data)
+    exit(1)
+
+markdown_data = data["content"]
+
+
+########################################
+# Remove boilerplate like navigation, disclaimers, etc.
+cleaned_markdown = re.sub(r'\n{2,}', '\n', markdown_data)  # remove excess line breaks
+cleaned_markdown = re.sub(r'\[.*?\]\(.*?\)', '', cleaned_markdown)  # remove markdown links
+cleaned_markdown = re.sub(r'(?i)(cookies?|terms|privacy|sign in|subscribe).*', '', cleaned_markdown)  # remove footer junk
+#########################################
+
+
+
+
+
 text_splitter = RecursiveCharacterTextSplitter(chunk_size=500, chunk_overlap=50)
 chunks = text_splitter.split_text(markdown_data)
 
@@ -36,7 +57,7 @@ embedding_model = SentenceTransformer('all-MiniLM-L6-v2')
 vectors = embedding_model.encode(chunks)
 
 chroma_client = chromadb.Client()
-collection = chroma_client.create_collection("firecrawl_docs")
+collection = chroma_client.get_or_create_collection("firecrawl_docs")
 
 for i, (chunk, vector) in enumerate(zip(chunks, vectors)):
     collection.add(
@@ -46,10 +67,8 @@ for i, (chunk, vector) in enumerate(zip(chunks, vectors)):
         metadatas=[{"source": url}]
     )
 
-# --- Step 3: Accept context from user ---
 user_context = input("Enter a single-word topic you'd like insights about (e.g., 'fashion'): ").strip()
 
-# --- Step 4: Form the query ---
 query = f"What is the current state of the {user_context} market based on the data?"
 
 query_vector = embedding_model.encode([query])[0]
@@ -64,16 +83,24 @@ relevant_docs = [doc for doc in results["documents"][0]]
 # --- Step 5: Call Ollama with dynamic context ---
 context_text = "\n\n".join(relevant_docs)
 
-prompt = f"""Based on the following extracted content from {url}, provide a detailed update about the {user_context} market:
+prompt = f"""
+You are a financial analyst assistant.
 
-Context:
+The following is scraped data from Yahoo Finance related to the topic: {user_context}.
+
+Analyze the content and provide:
+- A clear summary of what is currently happening in the {user_context} market
+- Any key events, signals, or updates
+- Your interpretation or warning signs
+- A concise conclusion for investors
+
+Scraped Content:
 {context_text}
 
-Query: What is happening in the {user_context} market right now?
-Answer:"""
+Your response:"""
 
 response = ollama.chat(
-    model={LANGUAGE_MODEL},
+    model=LANGUAGE_MODEL,
     messages=[{"role": "user", "content": prompt}]
 )
 
