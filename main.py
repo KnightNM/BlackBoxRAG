@@ -94,7 +94,7 @@ Analyze the content and provide:
 - A clear summary of what is currently happening in the {user_context} market
 - Any key events, signals, or updates
 - Your interpretation or warning signs
-- A concise conclusion for investors
+- A concise conclusion for investor
 
 Scraped Content:
 {context_text}
