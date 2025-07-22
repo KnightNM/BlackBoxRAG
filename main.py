@@ -36,22 +36,24 @@ if "content" not in data:
     print("Response:\n", data)
     exit(1)
 
-markdown_data = data["content"]
+if "text" in data["content"]:
+    content_raw = data["content"]["text"]
+elif "markdown" in data["content"]:
+    content_raw = data["content"]["markdown"]
+else:
+    print("Unexpected content format:", data["content"].keys())
+    exit(1)
 
 
 ########################################
 # Remove boilerplate like navigation, disclaimers, etc.
-cleaned_markdown = re.sub(r'\n{2,}', '\n', markdown_data)  # remove excess line breaks
-cleaned_markdown = re.sub(r'\[.*?\]\(.*?\)', '', cleaned_markdown)  # remove markdown links
-cleaned_markdown = re.sub(r'(?i)(cookies?|terms|privacy|sign in|subscribe).*', '', cleaned_markdown)  # remove footer junk
-#########################################
-
-
-
-
+# Clean the plain text instead of markdown links
+cleaned_text = re.sub(r'\n{2,}', '\n', content_raw)
+cleaned_text = re.sub(r'(?i)(cookies?|terms|privacy|sign in|subscribe).*', '', cleaned_text)
 
 text_splitter = RecursiveCharacterTextSplitter(chunk_size=500, chunk_overlap=50)
-chunks = text_splitter.split_text(markdown_data)
+chunks = text_splitter.split_text(cleaned_text)
+
 
 embedding_model = SentenceTransformer('all-MiniLM-L6-v2')
 vectors = embedding_model.encode(chunks)
