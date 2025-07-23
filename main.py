@@ -1,110 +1,222 @@
-import ollama
+from openai import OpenAI
+from datetime import datetime, timedelta
 import os
-import requests
-from dotenv import load_dotenv
-from langchain.text_splitter import RecursiveCharacterTextSplitter
-from sentence_transformers import SentenceTransformer
+import glob
+import sys
+import time
 import chromadb
 from chromadb.config import Settings
-import re
+import hashlib
 
-# Load API key from .env
-load_dotenv()
-FIRECRAWL_API_KEY = os.getenv("FIRECRAWL_API_KEY")
-LANGUAGE_MODEL = os.getenv("LANGUAGE_MODEL")
-
-
-# --- Step 1: Scrape the data ---
-url = "https://finance.yahoo.com"
-payload = {
-    "url": url,
-}
-
-headers = {
-    "Authorization": f"Bearer {FIRECRAWL_API_KEY}",
-    "Content-Type": "application/json"
-}
-
-response = requests.post(
-    "https://api.firecrawl.dev/v1/scrape",
-    headers=headers,
-    json=payload
-)
-data = response.json()
-
-if "content" not in data:
-    print("Response:\n", data)
-    exit(1)
-
-if "text" in data["content"]:
-    content_raw = data["content"]["text"]
-elif "markdown" in data["content"]:
-    content_raw = data["content"]["markdown"]
-else:
-    print("Unexpected content format:", data["content"].keys())
-    exit(1)
+# --- Configuration --- to be put into an environment file afterward hopefully maybe or maybe not who cares
+LOCAL_TEXT_DIR = "/Users/knightnm/Downloads/"
+EMBEDDING_MODEL = "text-embedding-3-small"
+OPENAI_API_KEY = "your-api-key-here"
+LANGUAGE_MODEL = 'gpt-3.5-turbo'
+CHROMA_DB_PATH = "./chroma_db"  # Persistent storage path
 
 
-########################################
-# Remove boilerplate like navigation, disclaimers, etc.
-# Clean the plain text instead of markdown links
-cleaned_text = re.sub(r'\n{2,}', '\n', content_raw)
-cleaned_text = re.sub(r'(?i)(cookies?|terms|privacy|sign in|subscribe).*', '', cleaned_text)
-
-text_splitter = RecursiveCharacterTextSplitter(chunk_size=500, chunk_overlap=50)
-chunks = text_splitter.split_text(cleaned_text)
+client = OpenAI(api_key=OPENAI_API_KEY)
 
 
-embedding_model = SentenceTransformer('all-MiniLM-L6-v2')
-vectors = embedding_model.encode(chunks)
+# Initialize ChromaDB
+try:
+    chroma_client = chromadb.PersistentClient(path=CHROMA_DB_PATH)
+    print("ChromaDB client initialized successfully")
+except Exception as e:
+    print(f"Error initializing ChromaDB client: {e}")
+    sys.exit(1)
 
-chroma_client = chromadb.Client()
-collection = chroma_client.get_or_create_collection("firecrawl_docs")
 
-for i, (chunk, vector) in enumerate(zip(chunks, vectors)):
-    collection.add(
-        ids=[str(i)],
-        documents=[chunk],
-        embeddings=[vector.tolist()],
-        metadatas=[{"source": url}]
-    )
+# --- Helper Functions ---
+def load_local_text_files(directory_path):
+    if not os.path.isdir(directory_path):
+        print(f"INFO: Directory not found: {directory_path}")
+        return []
+    return glob.glob(os.path.join(directory_path, "*.txt"))
 
-user_context = input("Enter a single-word topic you'd like insights about (e.g., 'fashion'): ").strip()
 
-query = f"What is the current state of the {user_context} market based on the data?"
+def read_text_files(filepaths):
+    texts = []
+    for path in filepaths:
+        try:
+            with open(path, "r", encoding="utf-8") as file:
+                texts.append(file.read())
+        except:
+            try:
+                with open(path, "r", encoding="ISO-8859-1") as file:
+                    texts.append(file.read())
+            except Exception as e:
+                print(f"Failed to read {path}: {e}")
+    return texts
 
-query_vector = embedding_model.encode([query])[0]
 
-results = collection.query(
-    query_embeddings=[query_vector.tolist()],
-    n_results=3
-)
+def chunk_text(text, chunk_size=500, overlap=50):
+    words = text.split()
+    return [" ".join(words[i:i + chunk_size]) for i in range(0, len(words), chunk_size - overlap)]
 
-relevant_docs = [doc for doc in results["documents"][0]]
 
-# --- Step 5: Call Ollama with dynamic context ---
-context_text = "\n\n".join(relevant_docs)
+def generate_id(text):
+    """Generate a unique ID for a text chunk"""
+    return hashlib.md5(text.encode()).hexdigest()
 
-prompt = f"""
-You are a financial analyst assistant.
 
-The following is scraped data from Yahoo Finance related to the topic: {user_context}.
+def get_ollama_embedding(text):
+    """Get embedding using Ollama"""
+    try:
+        response = client.embeddings.create(model=EMBEDDING_MODEL, input=text)
+        return response['embeddings'][0]
+    except Exception as e:
+        print(f"Error generating embedding: {e}")
+        return None
 
-Analyze the content and provide:
-- A clear summary of what is currently happening in the {user_context} market
-- Any key events, signals, or updates
-- Your interpretation or warning signs
-- A concise conclusion for investor
 
-Scraped Content:
-{context_text}
+def build_vector_store(chunks, collection_name="financial_data"):
+    """Build ChromaDB vector store"""
+    try:
+        # Try to get existing collection or create new one
+        try:
+            collection = chroma_client.get_collection(name=collection_name)
+            print(f"Using existing collection: {collection_name}")
+        except:
+            collection = chroma_client.create_collection(
+                name=collection_name,
+                embedding_function=None  # We'll provide embeddings manually
+            )
+            print(f"Created new collection: {collection_name}")
 
-Your response:"""
+        # Check if collection is empty or needs updating
+        existing_count = collection.count()
+        print(f"Existing documents in collection: {existing_count}")
 
-response = ollama.chat(
-    model=LANGUAGE_MODEL,
-    messages=[{"role": "user", "content": prompt}]
-)
+        if existing_count == 0:
+            print("Adding documents to collection...")
+            # Prepare data for ChromaDB
+            documents = []
+            embeddings = []
+            ids = []
+            metadatas = []
 
-print("\nResponse:\n")
-print(response['message']['content'])
+            for i, chunk in enumerate(chunks):
+                if chunk and chunk.strip():  # Skip empty chunks
+                    embedding = get_ollama_embedding(chunk)
+                    if embedding:
+                        documents.append(chunk)
+                        embeddings.append(embedding)
+                        ids.append(generate_id(chunk))
+                        metadatas.append({
+                            "source": "initial_load",
+                            "timestamp": datetime.now().isoformat(),
+                            "chunk_id": i
+                        })
+
+            # Add to collection in batches
+            batch_size = 100
+            for i in range(0, len(documents), batch_size):
+                batch_docs = documents[i:i + batch_size]
+                batch_embeddings = embeddings[i:i + batch_size]
+                batch_ids = ids[i:i + batch_size]
+                batch_metadatas = metadatas[i:i + batch_size]
+
+                collection.add(
+                    documents=batch_docs,
+                    embeddings=batch_embeddings,
+                    ids=batch_ids,
+                    metadatas=batch_metadatas
+                )
+                print(f"Added batch {i // batch_size + 1}/{(len(documents) - 1) // batch_size + 1}")
+
+        return collection
+
+    except Exception as e:
+        print(f"Error building vector store: {e}")
+        return None
+
+
+def retrieve(collection, query, top_n=5):
+    """Retrieve similar documents from ChromaDB"""
+    try:
+        query_embedding = get_ollama_embedding(query)
+        if not query_embedding:
+            return []
+
+        results = collection.query(
+            query_embeddings=[query_embedding],
+            n_results=top_n,
+            include=['documents', 'distances', 'metadatas']
+        )
+
+        # Format results similar to original FAISS format
+        retrieved_chunks = []
+        if results['documents'] and results['documents'][0]:
+            for i, (doc, distance) in enumerate(zip(results['documents'][0], results['distances'][0])):
+                retrieved_chunks.append((doc, float(distance)))
+
+        return retrieved_chunks
+
+    except Exception as e:
+        print(f"Error during retrieval: {e}")
+        return []
+
+
+# --- Main Pipeline ---
+# Load local text files
+print("Preparing data sources...")
+dataset = []
+
+local_paths = load_local_text_files(LOCAL_TEXT_DIR)
+local_contents = read_text_files(local_paths)
+for content in local_contents:
+    dataset.extend(chunk_text(content))
+
+print(f"Total dataset size: {len(dataset)} chunks from local files")
+
+print("Building ChromaDB vector store...")
+collection = build_vector_store(dataset)
+if not collection:
+    print("Failed to build vector store. Exiting...")
+    sys.exit(1)
+
+print("Vector store built successfully.")
+
+# Continuous query loop
+if __name__ == "__main__":
+    while True:
+        input_query = input("\nAsk about your documents (or type 'end' to quit): ").strip()
+        if input_query.lower() == 'end':
+            print("Exiting...")
+            break
+
+        # Retrieve relevant documents
+        results = retrieve(collection, input_query, top_n=5)
+
+        if not results:
+            print("No relevant documents found.")
+            continue
+
+        context = "\n".join([f"- {chunk}" for chunk, _ in results])
+        prompt = (
+                "You are an AI assistant. Your task is to answer the user's question using only the information provided in these context snippets from their local documents. "
+                "If the context is insufficient, say so clearly. Do not hallucinate. Be concise and accurate.\n\nContext:\n" + context
+        )
+
+        try:
+            stream = client.chat.completions.create(
+                model="gpt-3.5-turbo",
+                messages=[
+                    {"role": "system", "content": prompt},
+                    {"role": "user", "content": input_query},
+                ],
+                stream=True,
+            )
+
+            print("\n\nResponse:")
+            for chunk in stream:
+                content = chunk.choices[0].delta.content
+                if content:
+                    print(content, end='', flush=True)
+            print("\n" + "-" * 40)
+
+
+        except Exception as e:
+            print(f"Error generating response: {e}")
