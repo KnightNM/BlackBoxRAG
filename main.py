@@ -11,7 +11,7 @@ import hashlib
 # --- Configuration --- to be put into an environment file afterward hopefully maybe or maybe not who cares
 LOCAL_TEXT_DIR = "/Users/knightnm/Downloads/"
 EMBEDDING_MODEL = "text-embedding-3-small"
-OPENAI_API_KEY = "your-api-key-here"
+OPENAI_API_KEY = ""
 LANGUAGE_MODEL = 'gpt-3.5-turbo'
 CHROMA_DB_PATH = "./chroma_db"  # Persistent storage path
 
@@ -33,7 +33,7 @@ def load_local_text_files(directory_path):
     if not os.path.isdir(directory_path):
         print(f"INFO: Directory not found: {directory_path}")
         return []
-    return glob.glob(os.path.join(directory_path, "*.txt"))
+    return glob.glob(os.path.join(directory_path, "Global Fashion Industry Statistics.txt"))
 
 
 def read_text_files(filepaths):
@@ -64,8 +64,9 @@ def generate_id(text):
 def get_ollama_embedding(text):
     """Get embedding using Ollama"""
     try:
-        response = client.embeddings.create(model=EMBEDDING_MODEL, input=text)
-        return response['embeddings'][0]
+        response = client.embeddings.create(model=EMBEDDING_MODEL, input=[text])
+        return response.data[0].embedding
+
     except Exception as e:
         print(f"Error generating embedding: {e}")
         return None
