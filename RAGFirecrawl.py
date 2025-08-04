@@ -9,22 +9,27 @@ from chromadb.config import Settings
 import hashlib
 from firecrawl import FirecrawlApp
 
+import csv
+import json
+import pandas as pd
+import re
+
+
 
 # --- Configuration --- to be put into an environment file afterward hopefully maybe or maybe not who cares
-LOCAL_TEXT_DIR = "/Users/knightnm/Downloads/"
 EMBEDDING_MODEL = "text-embedding-3-small"
-OPENAI_API_KEY = ""
+OPENAI_API_KEY = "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"
 LANGUAGE_MODEL = 'gpt-3.5-turbo'
 CHROMA_DB_PATH = "./chroma_db"  # Persistent storage path
-FIRECRAWL_API_KEY = ""
+FIRECRAWL_API_KEY = "fc-7ae117ee9b144ce5bac1c252b3a329ea"
 
 ############################################################FIRECRAWL##################################
 
 
 app = FirecrawlApp(api_key=FIRECRAWL_API_KEY)
 
-scrape_result = app.scrape_url('https://news.yahoo.com/', formats=['markdown', 'html'])
-#print(scrape_result)
+# scrape_result = app.scrape_url('https://news.yahoo.com/', formats=['markdown', 'html'])
+# print(scrape_result)
 
 
 ########################################################################################################
@@ -44,26 +49,7 @@ except Exception as e:
 
 
 # --- Helper Functions ---
-def load_local_text_files(directory_path):
-    if not os.path.isdir(directory_path):
-        print(f"INFO: Directory not found: {directory_path}")
-        return []
-    return glob.glob(os.path.join(directory_path, "Global Fashion Industry Statistics.txt"))
 
-
-def read_text_files(filepaths):
-    texts = []
-    for path in filepaths:
-        try:
-            with open(path, "r", encoding="utf-8") as file:
-                texts.append(file.read())
-        except:
-            try:
-                with open(path, "r", encoding="ISO-8859-1") as file:
-                    texts.append(file.read())
-            except Exception as e:
-                print(f"Failed to read {path}: {e}")
-    return texts
 
 
 def chunk_text(text, chunk_size=500, overlap=50):
@@ -183,7 +169,7 @@ def retrieve(collection, query, top_n=5):
 
     except Exception as e:
         print(f"Error during retrieval: {e}")
-        return []
+        return
 
 
 # --- Main Pipeline ---
@@ -192,108 +178,122 @@ print("Preparing data sources...")
 dataset = []
 
 
-
 ####################################################################################
+def save_response_as_csv(response_text, query, filename=None):
+    """Convert LLM response to CSV format"""
+    if not filename:
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        safe_query = re.sub(r'[^\w\s-]', '', query).strip()[:30]
+        filename = f"query_result_{safe_query}_{timestamp}.csv"
 
-local_paths = load_local_text_files(LOCAL_TEXT_DIR)
-local_contents = read_text_files(local_paths)
-for content in local_contents:
-    dataset.extend(chunk_text(content))
+    try:
+        # Try to extract JSON from response
+        json_match = re.search(r'\{.*\}', response_text, re.DOTALL)
+        if json_match:
+            data = json.loads(json_match.group())
+            if 'data' in data and data['data']:
+                df = pd.DataFrame(data['data'])
+                df.to_csv(filename, index=False)
+                print(f"✅ Data saved to: {filename}")
+                return filename
 
+        # Fallback: try to parse as table-like text
+        lines = response_text.strip().split('\n')
+        csv_data = []
+        for line in lines:
+            if '|' in line and not line.strip().startswith('|---'):
+                row = [cell.strip() for cell in line.split('|')[1:-1]]
+                if row:
+                    csv_data.append(row)
 
-# Add scraped content
-# Add scraped content
-scrape_result = app.scrape_url('https://en.wikipedia.org/wiki/Artificial_intelligence', formats=['markdown', 'html'])
-print(f"Scrape result type: {type(scrape_result)}")  # <-- Fixed debug line
-print(f"Scrape result attributes: {dir(scrape_result)}")  # <-- See available attributes
+        if csv_data and len(csv_data) > 1:
+            df = pd.DataFrame(csv_data[1:], columns=csv_data[0])
+            df.to_csv(filename, index=False)
+            print(f"✅ Table data saved to: {filename}")
+            return filename
 
-# Try to access the data properly
-try:
-    if hasattr(scrape_result, 'markdown') and scrape_result.markdown:
-        scraped_text = scrape_result.markdown
-        print(f"Using markdown content, length: {len(scraped_text)}")
-    elif hasattr(scrape_result, 'content') and scrape_result.content:
-        scraped_text = scrape_result.content
-        print(f"Using content field, length: {len(scraped_text)}")
-    elif hasattr(scrape_result, 'data') and scrape_result.data:
-        scraped_text = str(scrape_result.data)
-        print(f"Using data field, length: {len(scraped_text)}")
-    else:
-        scraped_text = str(scrape_result)
-        print(f"Using string conversion, length: {len(scraped_text)}")
+        # Last resort: save as text
+        with open(filename.replace('.csv', '.txt'), 'w', encoding='utf-8') as f:
+            f.write(f"Query: {query}\n")
+            f.write("-" * 50 + "\n")
+            f.write(response_text)
+        print(f"⚠️  Saved as text file: {filename.replace('.csv', '.txt')}")
+        return filename.replace('.csv', '.txt')
 
-    print(f"Scraped text preview: {scraped_text[:200]}...")  # <-- Preview first 200 chars
+    except Exception as e:
+        print(f"❌ Error saving CSV: {e}")
+        return None
+####################################################################################
+def research_and_scrape(query):
+    """Combine discovery and scraping"""
+    dataset = []
 
-except Exception as e:
-    print(f"Error accessing scrape result: {e}")
-    scraped_text = None
+    # Discovery phase - find relevant URLs
+    search_query = f"{query} data analysis statistics reports"
 
-if scraped_text and len(scraped_text) > 100:  # Make sure we have substantial content
-    scraped_chunks = chunk_text(scraped_text)
-    dataset.extend(scraped_chunks)
-    print(f"Added {len(scraped_chunks)} chunks from scraped content")
-    print(f"First chunk preview: {scraped_chunks[0][:200]}...")
-else:
-    print("No meaningful scraped content to add")
+    try:
+        # Correct Firecrawl search API call
+        search_results = app.search(
+            query=search_query,
+            limit=5
+        )
 
-#########################################################################################
-#
-print(f"Total dataset size: {len(dataset)} chunks from local files")
+        # Check if search_results has the expected structure
+        print(f"Search results type: {type(search_results)}")
+        print(f"Search results: {search_results}")
+
+        # Handle the response structure
+        if hasattr(search_results, 'data'):
+            results_data = search_results.data
+        elif isinstance(search_results, dict) and 'data' in search_results:
+            results_data = search_results['data']
+        else:
+            results_data = search_results if isinstance(search_results, list) else []
+
+        # Scraping phase - get content from all URLs
+        for result in results_data[:5]:  # Limit to 5 results
+            if isinstance(result, dict):
+                url = result.get('url', '')
+                # If content is already scraped in search results
+                if 'markdown' in result:
+                    scraped_text = result['markdown']
+                    if scraped_text:
+                        chunks = chunk_text(scraped_text)
+                        dataset.extend(chunks)
+                        print(f"Added {len(chunks)} chunks from {url}")
+                        continue
+
+            # Fallback: scrape individually if not included in search
+            try:
+                scrape_result = app.scrape_url(url, formats=['markdown'])
+                if scrape_result and hasattr(scrape_result, 'markdown') and scrape_result.markdown:
+                    chunks = chunk_text(scrape_result.markdown)
+                    dataset.extend(chunks)
+                    print(f"Added {len(chunks)} chunks from {url}")
+            except Exception as e:
+                print(f"Failed to scrape {url}: {e}")
+
+    except Exception as e:
+        print(f"Search failed: {e}")
+        print("No fallback available - returning empty dataset")
+
+    return dataset
+####################################################################################################
+initial_query = input("What topic do you want to research? ")
+dataset = research_and_scrape(initial_query)
+
+print(f"Total dataset size: {len(dataset)} chunks from research")
 
 print("Building ChromaDB vector store...")
 collection = build_vector_store(dataset)
+############################################################################
 if not collection:
     print("Failed to build vector store. Exiting...")
     sys.exit(1)
 
 print("Vector store built successfully.")
-#
-# # Continuous query loop
-# if __name__ == "__main__":
-#     while True:
-#         input_query = input("\nAsk about your documents (or type 'end' to quit): ").strip()
-#         if input_query.lower() == 'end':
-#             print("Exiting...")
-#             break
-#
-#         # Retrieve relevant documents
-#         results = retrieve(collection, input_query, top_n=5)
-#
-#         if not results:
-#             print("No relevant documents found.")
-#             continue
-#
-#         context = "\n".join([f"- {chunk}" for chunk, _ in results])
-#         prompt = (
-#                 "You are an AI assistant. Your task is to answer the user's question using only the information provided in these context snippets from their local documents. "
-#                 "If the context is insufficient, say so clearly. Do not hallucinate. Be concise and accurate.\n\nContext:\n" + context
-#         )
-#
-#         try:
-#             stream = client.chat.completions.create(
-#                 model="gpt-3.5-turbo",
-#                 messages=[
-#                     {"role": "system", "content": prompt},
-#                     {"role": "user", "content": input_query},
-#                 ],
-#                 stream=True,
-#             )
-#
-#             print("\n\nResponse:")
-#             for chunk in stream:
-#                 content = chunk.choices[0].delta.content
-#                 if content:
-#                     print(content, end='', flush=True)
-#             print("\n" + "-" * 40)
-#
-#
-#         except Exception as e:
-#             print(f"Error generating response: {e}")
 
-
-#################################################################
 #############################################################
-# Continuous query loop
 if __name__ == "__main__":
     # First, let's see what's actually in our database
     print(f"\nDatabase contains {len(dataset)} total chunks")
@@ -303,7 +303,7 @@ if __name__ == "__main__":
     print("-" * 50)
 
     while True:
-        input_query = input("\nAsk about your documents (or type 'end' to quit): ").strip()
+        input_query = input("\nAsk about your research data (or type 'end' to quit): ").strip()
         if input_query.lower() == 'end':
             print("Exiting...")
             break
@@ -318,31 +318,68 @@ if __name__ == "__main__":
             print()
 
         if not results:
-            print("No relevant documents found.")
+            print("No relevant information found.")
             continue
 
         context = "\n".join([f"- {chunk}" for chunk, _ in results])
         prompt = (
-                "You are an AI assistant. Your task is to answer the user's question using only the information provided in these context snippets from their local documents. "
-                "If the context is insufficient, say so clearly. Do not hallucinate. Be concise and accurate.\n\nContext:\n" + context
+            f"""You are a data analysis AI assistant. Your task is to:
+
+1. ANALYZE the provided context thoroughly
+2. EXTRACT specific data points, facts, numbers, dates, names, categories, etc.
+3. IDENTIFY patterns, relationships, and key insights
+4. ORGANIZE the extracted information into structured data
+
+STRICT REQUIREMENTS:
+- Extract only numbers, percentages, dates, quantities, measurements
+- Include only categorical labels (like names, types, categories)
+- NO descriptive text, explanations, or sentences
+- Focus on quantifiable data points
+
+For the user's question: "{input_query}"
+
+Please:
+- Extract relevant data points from the context
+- Analyze relationships between different pieces of information  
+- Identify key metrics, trends, or patterns
+- Organize findings into columns that make sense for the data
+
+If you find structured data, format as:
+{{
+"data": [
+{{"metric": "value1", "category": "type1", "source": "web", "value": "123"}},
+{{"metric": "value2", "category": "type2", "source": "web", "value": "456"}}
+]
+}}
+
+If no clear structured data exists, provide analytical insights in organized bullet points.
+
+Context from research:
+{context}
+
+Focus on extracting and analyzing actual data points, not just reformatting text."""
         )
 
         try:
-            stream = client.chat.completions.create(
+            response = client.chat.completions.create(
                 model="gpt-3.5-turbo",
                 messages=[
                     {"role": "system", "content": prompt},
                     {"role": "user", "content": input_query},
                 ],
-                stream=True,
+                stream=False,
             )
 
+            response_text = response.choices[0].message.content
             print("\n\nResponse:")
-            for chunk in stream:
-                content = chunk.choices[0].delta.content
-                if content:
-                    print(content, end='', flush=True)
+            print(response_text)
             print("\n" + "-" * 40)
+
+            save_choice = input("\nSave as CSV? (y/n): ").strip().lower()
+            if save_choice == 'y':
+                saved_file = save_response_as_csv(response_text, input_query)
+                if saved_file:
+                    print(f"File saved: {saved_file}")
 
         except Exception as e:
             print(f"Error generating response: {e}")
