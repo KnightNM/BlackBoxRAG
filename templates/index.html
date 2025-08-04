@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RAG Firecrawl UI</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <div class="container">
+        <h1>Research with RAG</h1>
+        <div id="research-section">
+            <form id="research-form">
+                <input type="text" id="topic-input" placeholder="Enter a research topic..." required>
+                <button type="submit">Start Research</button>
+            </form>
+            <div id="research-status"></div>
+        </div>
+
+        <div id="chat-section" class="hidden">
+            <div id="chat-log"></div>
+            <form id="chat-form">
+                <input type="text" id="question-input" placeholder="Ask a question about the research..." required>
+                <button type="submit">Ask</button>
+            </form>
+        </div>
+    </div>
+    <script src="{{ url_for('static', filename='script.js') }}"></script>
+</body>
+</html>
