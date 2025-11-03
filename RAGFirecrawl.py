@@ -13,31 +13,34 @@ import csv
 import json
 import pandas as pd
 import re
+import dotenv
 
-
-
-# --- Configuration --- to be put into an environment file afterward hopefully maybe or maybe not who cares
+# --- Configuration ---
 EMBEDDING_MODEL = "text-embedding-3-small"
-OPENAI_API_KEY = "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"
+OPENAI_API_KEY = dotenv.get_key(".env", "OPENAI_API_KEY")
 LANGUAGE_MODEL = 'gpt-3.5-turbo'
-CHROMA_DB_PATH = "./chroma_db"  # Persistent storage path
-FIRECRAWL_API_KEY = "fc-7ae117ee9b144ce5bac1c252b3a329ea"
+CHROMA_DB_PATH = "./chroma_db"
+FIRECRAWL_API_KEY = dotenv.get_key(".env", "FIRECRAWL_API_KEY")
+SIMILARITY_THRESHOLD = 0.3  # Lower = more similar
+
+# Validate API keys
+if not OPENAI_API_KEY:
+    print("❌ ERROR: OPENAI_API_KEY not found in .env file")
+    sys.exit(1)
+
+if not FIRECRAWL_API_KEY:
+    print("⚠️  WARNING: FIRECRAWL_API_KEY not found in .env file")
+    print("Web scraping will not work. You can only query existing data.")
+    print("Get your API key from: https://firecrawl.dev/")
+    print("-" * 60)
 
 ############################################################FIRECRAWL##################################
 
-
 app = FirecrawlApp(api_key=FIRECRAWL_API_KEY)
-
-# scrape_result = app.scrape_url('https://news.yahoo.com/', formats=['markdown', 'html'])
-# print(scrape_result)
-
 
 ########################################################################################################
 
-
-
 client = OpenAI(api_key=OPENAI_API_KEY)
-
 
 # Initialize ChromaDB
 try:
@@ -50,13 +53,43 @@ except Exception as e:
 
 # --- Helper Functions ---
 
+def get_dir_size(path):
+    """Calculate total directory size"""
+    total = 0
+    if os.path.exists(path):
+        for root, dirs, files in os.walk(path):
+            for file in files:
+                total += os.path.getsize(os.path.join(root, file))
+    return total
+
+
+def check_chromadb_storage():
+    """Check ChromaDB storage and collection info"""
+    storage_bytes = get_dir_size(CHROMA_DB_PATH)
+    storage_mb = storage_bytes / (1024 * 1024)
+
+    print("\n" + "=" * 50)
+    print("CHROMADB STORAGE INFO")
+    print("=" * 50)
+    print(f"Storage: {storage_bytes:,} bytes ({storage_mb:.2f} MB)")
+
+    try:
+        collection = chroma_client.get_collection("financial_data")
+        doc_count = collection.count()
+        print(f"Documents in collection: {doc_count:,}")
+        if doc_count > 0:
+            print(f"Average size per document: {storage_bytes / doc_count:.0f} bytes")
+        print("=" * 50 + "\n")
+        return collection, doc_count
+    except Exception as e:
+        print(f"Collection not found or error: {e}")
+        print("=" * 50 + "\n")
+        return None, 0
 
 
 def chunk_text(text, chunk_size=500, overlap=50):
     words = text.split()
     return [" ".join(words[i:i + chunk_size]) for i in range(0, len(words), chunk_size - overlap)]
-
-
 
 
 def generate_id(text):
@@ -65,14 +98,48 @@ def generate_id(text):
 
 
 def get_ollama_embedding(text):
-    """Get embedding using Ollama"""
+    """Get embedding using OpenAI"""
     try:
         response = client.embeddings.create(model=EMBEDDING_MODEL, input=[text])
         return response.data[0].embedding
-
     except Exception as e:
         print(f"Error generating embedding: {e}")
         return None
+
+
+def check_existing_relevance(collection, query, similarity_threshold=SIMILARITY_THRESHOLD):
+    """Check if existing data is relevant enough for the query"""
+    try:
+        query_embedding = get_ollama_embedding(query)
+        if not query_embedding:
+            return False, []
+
+        # Search existing collection
+        results = collection.query(
+            query_embeddings=[query_embedding],
+            n_results=10,
+            include=['documents', 'distances', 'metadatas']
+        )
+
+        if results['documents'] and results['documents'][0]:
+            # Check if we have highly relevant content
+            relevant_results = []
+            for doc, distance in zip(results['documents'][0], results['distances'][0]):
+                if distance < similarity_threshold:
+                    relevant_results.append((doc, distance))
+
+            if len(relevant_results) >= 3:
+                print(f"✅ Found {len(relevant_results)} highly relevant existing documents")
+                print(f"Best match distance: {min([d for _, d in relevant_results]):.3f}")
+                return True, relevant_results
+
+        print(
+            f"⚠️  Only {len(relevant_results) if 'relevant_results' in locals() else 0} relevant documents found (need at least 3)")
+        return False, []
+
+    except Exception as e:
+        print(f"Error checking existing relevance: {e}")
+        return False, []
 
 
 def build_vector_store(chunks, collection_name="financial_data"):
@@ -85,7 +152,7 @@ def build_vector_store(chunks, collection_name="financial_data"):
         except:
             collection = chroma_client.create_collection(
                 name=collection_name,
-                embedding_function=None  # We'll provide embeddings manually
+                embedding_function=None
             )
             print(f"Created new collection: {collection_name}")
 
@@ -93,16 +160,14 @@ def build_vector_store(chunks, collection_name="financial_data"):
         existing_count = collection.count()
         print(f"Existing documents in collection: {existing_count}")
 
-        # CHANGED: Always check if we need to add new chunks
         if existing_count == 0 or len(chunks) != existing_count:
             print("Adding documents to collection...")
 
-            # FIXED: Clear existing data properly
+            # Clear existing data properly
             if existing_count > 0:
-                # Get all document IDs first
                 all_docs = collection.get()
                 if all_docs['ids']:
-                    collection.delete(ids=all_docs['ids'])  # <-- FIXED: Added ids parameter
+                    collection.delete(ids=all_docs['ids'])
                     print("Cleared existing documents")
 
             # Prepare data for ChromaDB
@@ -112,14 +177,14 @@ def build_vector_store(chunks, collection_name="financial_data"):
             metadatas = []
 
             for i, chunk in enumerate(chunks):
-                if chunk and chunk.strip():  # Skip empty chunks
+                if chunk and chunk.strip():
                     embedding = get_ollama_embedding(chunk)
                     if embedding:
                         documents.append(chunk)
                         embeddings.append(embedding)
                         ids.append(generate_id(chunk))
                         metadatas.append({
-                            "source": "initial_load",
+                            "source": "research_scrape",
                             "timestamp": datetime.now().isoformat(),
                             "chunk_id": i
                         })
@@ -146,6 +211,7 @@ def build_vector_store(chunks, collection_name="financial_data"):
         print(f"Error building vector store: {e}")
         return None
 
+
 def retrieve(collection, query, top_n=5):
     """Retrieve similar documents from ChromaDB"""
     try:
@@ -159,7 +225,6 @@ def retrieve(collection, query, top_n=5):
             include=['documents', 'distances', 'metadatas']
         )
 
-        # Format results similar to original FAISS format
         retrieved_chunks = []
         if results['documents'] and results['documents'][0]:
             for i, (doc, distance) in enumerate(zip(results['documents'][0], results['distances'][0])):
@@ -169,16 +234,9 @@ def retrieve(collection, query, top_n=5):
 
     except Exception as e:
         print(f"Error during retrieval: {e}")
-        return
+        return []
 
 
-# --- Main Pipeline ---
-# Load local text files
-print("Preparing data sources...")
-dataset = []
-
-
-####################################################################################
 def save_response_as_csv(response_text, query, filename=None):
     """Convert LLM response to CSV format"""
     if not filename:
@@ -223,24 +281,21 @@ def save_response_as_csv(response_text, query, filename=None):
     except Exception as e:
         print(f"❌ Error saving CSV: {e}")
         return None
-####################################################################################
+
+
 def research_and_scrape(query):
     """Combine discovery and scraping"""
     dataset = []
-
-    # Discovery phase - find relevant URLs
     search_query = f"{query} data analysis statistics reports"
 
     try:
-        # Correct Firecrawl search API call
+        print(f"Searching with Firecrawl: '{search_query}'")
         search_results = app.search(
             query=search_query,
-            limit=5
+            limit=50
         )
 
-        # Check if search_results has the expected structure
         print(f"Search results type: {type(search_results)}")
-        print(f"Search results: {search_results}")
 
         # Handle the response structure
         if hasattr(search_results, 'data'):
@@ -250,8 +305,8 @@ def research_and_scrape(query):
         else:
             results_data = search_results if isinstance(search_results, list) else []
 
-        # Scraping phase - get content from all URLs
-        for result in results_data[:5]:  # Limit to 5 results
+        # Scraping phase
+        for result in results_data[:50]:
             if isinstance(result, dict):
                 url = result.get('url', '')
                 # If content is already scraped in search results
@@ -274,56 +329,113 @@ def research_and_scrape(query):
                 print(f"Failed to scrape {url}: {e}")
 
     except Exception as e:
-        print(f"Search failed: {e}")
-        print("No fallback available - returning empty dataset")
+        error_msg = str(e)
+        print(f"\n❌ Firecrawl API Error: {error_msg}")
+
+        if "Unauthorized" in error_msg or "Invalid token" in error_msg:
+            print("\n⚠️  FIRECRAWL API KEY ISSUE DETECTED")
+            print("=" * 60)
+            print("Your Firecrawl API key is invalid, expired, or missing.")
+            print("\nTo fix this:")
+            print("1. Go to https://firecrawl.dev/")
+            print("2. Sign up or log in to get your API key")
+            print("3. Update your .env file with: FIRECRAWL_API_KEY=your_key_here")
+            print("4. Make sure the .env file is in the same directory as this script")
+            print("=" * 60)
+        else:
+            print(f"Unexpected error during search: {error_msg}")
+
+        return []
 
     return dataset
+
+
+def smart_research_pipeline(query):
+    """Smart pipeline that checks existing data first"""
+
+    # Check current storage status
+    collection, existing_count = check_chromadb_storage()
+
+    # Check if existing data is relevant
+    if collection and existing_count > 0:
+        is_relevant, existing_results = check_existing_relevance(collection, query)
+
+        if is_relevant:
+            print("📄 Using existing relevant data - no new scraping needed")
+            return collection, existing_results, False
+
+    # If no relevant existing data, proceed with scraping
+    print("🔍 No relevant existing data found - proceeding with new research")
+    dataset = research_and_scrape(query)
+
+    if not dataset:
+        print("\n⚠️  No new data could be scraped.")
+        if collection and existing_count > 0:
+            print("💡 Falling back to existing database. You can still query what's available.")
+            return collection, None, False
+        else:
+            print("❌ No data available. Please fix the API issue and try again.")
+            return None, None, False
+
+    # Build/update vector store with new data
+    collection = build_vector_store(dataset)
+    print(f"✅ Added {len(dataset)} new chunks to database")
+    # Check storage after update
+    check_chromadb_storage()
+    return collection, None, True
+
+
 ####################################################################################################
-initial_query = input("What topic do you want to research? ")
-dataset = research_and_scrape(initial_query)
+# MAIN EXECUTION
+####################################################################################################
 
-print(f"Total dataset size: {len(dataset)} chunks from research")
-
-print("Building ChromaDB vector store...")
-collection = build_vector_store(dataset)
-############################################################################
-if not collection:
-    print("Failed to build vector store. Exiting...")
-    sys.exit(1)
-
-print("Vector store built successfully.")
-
-#############################################################
 if __name__ == "__main__":
-    # First, let's see what's actually in our database
-    print(f"\nDatabase contains {len(dataset)} total chunks")
-    print("Sample chunks in database:")
-    for i, chunk in enumerate(dataset[:3]):  # Show first 3 chunks
-        print(f"Chunk {i + 1}: {chunk[:150]}...")
-    print("-" * 50)
+    initial_query = input("What topic do you want to research? ")
 
+    # Use smart pipeline
+    collection, existing_relevant, scraped_new = smart_research_pipeline(initial_query)
+
+    if not collection:
+        print("Failed to initialize collection. Exiting...")
+        sys.exit(1)
+
+    print("\n" + "=" * 50)
+    if scraped_new:
+        print("✅ Vector store built successfully with new data")
+    else:
+        print("✅ Using existing vector store")
+    print("=" * 50 + "\n")
+
+    # Interactive query loop
     while True:
         input_query = input("\nAsk about your research data (or type 'end' to quit): ").strip()
         if input_query.lower() == 'end':
             print("Exiting...")
             break
 
-        # Retrieve relevant documents
-        results = retrieve(collection, input_query, top_n=5)
-        print(f"\nRetrieved {len(results)} results for query: '{input_query}'")
-
-        for i, (chunk, distance) in enumerate(results):
-            print(f"Result {i + 1} (similarity distance: {distance:.3f}):")
-            print(f"  {chunk[:200]}...")
-            print()
+        # Use existing relevant results if available, otherwise retrieve normally
+        if existing_relevant and not scraped_new:
+            results = existing_relevant[:5]
+            print(f"Using {len(results)} existing relevant results")
+        else:
+            results = retrieve(collection, input_query, top_n=5)
+            print(f"Retrieved {len(results)} results for query: '{input_query}'")
 
         if not results:
             print("No relevant information found.")
             continue
 
+        # Display results
+        print("\n" + "-" * 50)
+        for i, (chunk, distance) in enumerate(results):
+            print(f"Result {i + 1} (similarity distance: {distance:.3f}):")
+            print(f"  {chunk[:200]}...")
+            print()
+        print("-" * 50)
+
+        # Prepare context and prompt
         context = "\n".join([f"- {chunk}" for chunk, _ in results])
-        prompt = (
-            f"""You are a data analysis AI assistant. Your task is to:
+        prompt = f"""You are a data analysis AI assistant. Your task is to:
 
 1. ANALYZE the provided context thoroughly
 2. EXTRACT specific data points, facts, numbers, dates, names, categories, etc.
@@ -332,9 +444,11 @@ if __name__ == "__main__":
 
 STRICT REQUIREMENTS:
 - Extract only numbers, percentages, dates, quantities, measurements
+- Use the contexts thats provided and try to extract the necessary numerical values from the texts 
 - Include only categorical labels (like names, types, categories)
 - NO descriptive text, explanations, or sentences
 - Focus on quantifiable data points
+- I want a properly filled up CSV file. Not just 5 different values.
 
 For the user's question: "{input_query}"
 
@@ -358,11 +472,10 @@ Context from research:
 {context}
 
 Focus on extracting and analyzing actual data points, not just reformatting text."""
-        )
 
         try:
             response = client.chat.completions.create(
-                model="gpt-3.5-turbo",
+                model=LANGUAGE_MODEL,
                 messages=[
                     {"role": "system", "content": prompt},
                     {"role": "user", "content": input_query},
@@ -383,5 +496,3 @@ Focus on extracting and analyzing actual data points, not just reformatting text
 
         except Exception as e:
             print(f"Error generating response: {e}")
-
-
