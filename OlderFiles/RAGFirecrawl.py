@@ -7,20 +7,24 @@ import time
 import chromadb
 from chromadb.config import Settings
 import hashlib
-from firecrawl import FirecrawlApp
+from firecrawl import Firecrawl
 
 import csv
 import json
 import pandas as pd
 import re
 import dotenv
+import requests
+import fitz
+import pdfplumber
+from io import BytesIO
 
 # --- Configuration ---
 EMBEDDING_MODEL = "text-embedding-3-small"
-OPENAI_API_KEY = dotenv.get_key(".env", "OPENAI_API_KEY")
+OPENAI_API_KEY = dotenv.get_key("../.env", "OPENAI_API_KEY")
 LANGUAGE_MODEL = 'gpt-3.5-turbo'
-CHROMA_DB_PATH = "./chroma_db"
-FIRECRAWL_API_KEY = dotenv.get_key(".env", "FIRECRAWL_API_KEY")
+CHROMA_DB_PATH = "../chroma_db"
+FIRECRAWL_API_KEY = dotenv.get_key("../.env", "FIRECRAWL_API_KEY")
 SIMILARITY_THRESHOLD = 0.3  # Lower = more similar
 
 # Validate API keys
@@ -36,7 +40,7 @@ if not FIRECRAWL_API_KEY:
 
 ############################################################FIRECRAWL##################################
 
-app = FirecrawlApp(api_key=FIRECRAWL_API_KEY)
+app = Firecrawl(api_key=FIRECRAWL_API_KEY)
 
 ########################################################################################################
 
@@ -283,70 +287,156 @@ def save_response_as_csv(response_text, query, filename=None):
         return None
 
 
-def research_and_scrape(query):
-    """Combine discovery and scraping"""
-    dataset = []
-    search_query = f"{query} data analysis statistics reports"
+def save_paragraph_summary(summary_text, query, filename=None):
+    """Save paragraph summary as text file"""
+    if not filename:
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        safe_query = re.sub(r'[^\w\s-]', '', query).strip()[:30]
+        filename = f"summary_{safe_query}_{timestamp}.txt"
 
     try:
-        print(f"Searching with Firecrawl: '{search_query}'")
-        search_results = app.search(
-            query=search_query,
-            limit=50
+        with open(filename, 'w', encoding='utf-8') as f:
+            f.write(f"Query: {query}\n")
+            f.write("=" * 60 + "\n\n")
+            f.write(summary_text)
+            f.write("\n\n" + "=" * 60 + "\n")
+            f.write(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+        print(f"✅ Summary saved to: {filename}")
+        return filename
+    except Exception as e:
+        print(f"❌ Error saving summary: {e}")
+        return None
+
+
+def get_urls_from_llm(query):
+    """Use LLM to find relevant URLs for the query - NOW INCLUDES PDFs"""
+    prompt = f"""Given the research topic: "{query}"
+
+Generate a list of 10-15 **relevant** URLs that contain information, data, or analysis about the topic.
+
+✅ PREFERRED SOURCES (include these):
+- Research papers and whitepapers (PDF format)
+- Government reports and official documents (PDF)
+- NASA, ESA, NOAA, government space/science sites
+- Major science news sites (Space.com, Phys.org, LiveScience, ScienceAlert, BBC Science)
+- University research pages and technical reports
+- Non-paywalled educational sites (.edu, .org, .gov)
+- Technical documentation and specification documents (PDF)
+
+✅ INCLUDE PDF FILES - These are valuable sources:
+- Academic papers with .pdf extension
+- Technical reports and whitepapers
+- Government policy documents
+- Research institution publications
+- Conference proceedings
+
+❌ STILL AVOID:
+- Paywalled journal landing pages (but direct PDF links are OK)
+- Sites requiring login or authentication
+- Social media links
+- Video links
+- Abstract-only pages without full content
+
+FORMAT STRICTLY AS RAW JSON ONLY:
+{{"urls": ["https://example.com/page1", "https://example.com/report.pdf", "https://site.com/paper.pdf", ...]}}
+
+Mix both web pages AND PDF documents for comprehensive research."""
+
+    try:
+        print("🤖 Asking LLM to find relevant URLs (including PDFs)...")
+        response = client.chat.completions.create(
+            model=LANGUAGE_MODEL,
+            messages=[
+                {"role": "system",
+                 "content": "You are a research assistant that finds authoritative web sources and PDF documents. Return only valid JSON."},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.7
         )
 
-        print(f"Search results type: {type(search_results)}")
+        response_text = response.choices[0].message.content.strip()
 
-        # Handle the response structure
-        if hasattr(search_results, 'data'):
-            results_data = search_results.data
-        elif isinstance(search_results, dict) and 'data' in search_results:
-            results_data = search_results['data']
+        # Extract JSON from response
+        json_match = re.search(r'\{.*\}', response_text, re.DOTALL)
+        if json_match:
+            data = json.loads(json_match.group())
+            urls = data.get('urls', [])
+            pdf_count = sum(1 for url in urls if url.lower().endswith('.pdf') or 'pdf' in url.lower())
+            web_count = len(urls) - pdf_count
+            print(f"✅ LLM suggested {len(urls)} URLs ({pdf_count} PDFs, {web_count} web pages)")
+            return urls
         else:
-            results_data = search_results if isinstance(search_results, list) else []
-
-        # Scraping phase
-        for result in results_data[:50]:
-            if isinstance(result, dict):
-                url = result.get('url', '')
-                # If content is already scraped in search results
-                if 'markdown' in result:
-                    scraped_text = result['markdown']
-                    if scraped_text:
-                        chunks = chunk_text(scraped_text)
-                        dataset.extend(chunks)
-                        print(f"Added {len(chunks)} chunks from {url}")
-                        continue
-
-            # Fallback: scrape individually if not included in search
-            try:
-                scrape_result = app.scrape_url(url, formats=['markdown'])
-                if scrape_result and hasattr(scrape_result, 'markdown') and scrape_result.markdown:
-                    chunks = chunk_text(scrape_result.markdown)
-                    dataset.extend(chunks)
-                    print(f"Added {len(chunks)} chunks from {url}")
-            except Exception as e:
-                print(f"Failed to scrape {url}: {e}")
+            print("⚠️  Could not parse LLM response as JSON")
+            return []
 
     except Exception as e:
-        error_msg = str(e)
-        print(f"\n❌ Firecrawl API Error: {error_msg}")
-
-        if "Unauthorized" in error_msg or "Invalid token" in error_msg:
-            print("\n⚠️  FIRECRAWL API KEY ISSUE DETECTED")
-            print("=" * 60)
-            print("Your Firecrawl API key is invalid, expired, or missing.")
-            print("\nTo fix this:")
-            print("1. Go to https://firecrawl.dev/")
-            print("2. Sign up or log in to get your API key")
-            print("3. Update your .env file with: FIRECRAWL_API_KEY=your_key_here")
-            print("4. Make sure the .env file is in the same directory as this script")
-            print("=" * 60)
-        else:
-            print(f"Unexpected error during search: {error_msg}")
-
+        print(f"❌ Error getting URLs from LLM: {e}")
         return []
 
+
+def extract_pdf_from_url(url):
+    """Extract text from PDF URL using PyMuPDF and pdfplumber fallback"""
+    try:
+        print(f"  📄 Downloading PDF from URL: {url}")
+        response = requests.get(url, timeout=30, headers={'User-Agent': 'Mozilla/5.0'})
+        response.raise_for_status()
+        pdf_document = fitz.open(stream=response.content, filetype="pdf")
+        full_text = []
+        for page_num in range(len(pdf_document)):
+            page = pdf_document.load_page(page_num)
+            text = page.get_text()
+            if text.strip():
+                full_text.append(text)
+        pdf_document.close()
+        return " ".join(full_text)
+    except Exception as e:
+        print(f"  ❌ PyMuPDF failed: {e}, trying pdfplumber.")
+        try:
+            with pdfplumber.open(BytesIO(response.content)) as pdf:
+                full_text = []
+                for page in pdf.pages:
+                    text = page.extract_text()
+                    if text:
+                        full_text.append(text)
+                return " ".join(full_text)
+        except Exception as e2:
+            print(f"  ❌ pdfplumber also failed: {e2}")
+            return None
+
+
+def research_and_scrape(query):
+    """Get URLs from LLM then scrape them with Firecrawl (web) and PyMuPDF/pdfplumber (PDFs)"""
+    dataset = []
+    urls = get_urls_from_llm(query)
+    if not urls:
+        print("❌ No URLs received from LLM")
+        return []
+    print(f"\n🔍 Scraping {len(urls)} URLs with native PDF extraction and Firecrawl for web...")
+    for idx, url in enumerate(urls, 1):
+        try:
+            is_pdf = url.lower().endswith('.pdf') or 'pdf' in url.lower()
+            file_type = "PDF" if is_pdf else "Web Page"
+            print(f"[{idx}/{len(urls)}] Scraping {file_type}: {url}")
+            if is_pdf:
+                pdf_text = extract_pdf_from_url(url)
+                if pdf_text:
+                    chunks = chunk_text(pdf_text)
+                    dataset.extend(chunks)
+                    print(f"  ✅ Added {len(chunks)} chunks from PDF")
+                else:
+                    print(f"  ⚠️  Could not extract text from PDF")
+            else:
+                scrape_result = app.scrape(url, formats=["markdown"], timeout=15)
+                if scrape_result and 'markdown' in scrape_result:
+                    chunks = chunk_text(scrape_result.markdown)
+                    dataset.extend(chunks)
+                    print(f"  ✅ Added {len(chunks)} chunks from web page")
+                else:
+                    print(f"  ⚠️  No content extracted from web page")
+            time.sleep(0.5)
+        except Exception as e:
+            print(f"  ❌ Failed to process {file_type}: {str(e)}")
+    print(f"\n✅ Total chunks collected: {len(dataset)}")
     return dataset
 
 
@@ -385,11 +475,99 @@ def smart_research_pipeline(query):
     return collection, None, True
 
 
+def generate_dual_response(context, input_query):
+    """Generate BOTH paragraph summary AND structured CSV data"""
+
+    # PROMPT 1: Generate human-readable paragraph summary
+    summary_prompt = f"""You are an expert research analyst. Based on the provided context, write a comprehensive, well-structured paragraph summary that answers the user's question.
+
+User's Question: "{input_query}"
+
+Requirements:
+- Write 2-4 paragraphs of natural, flowing text
+- Include key findings, important data points, and insights
+- Cite specific numbers, dates, and facts from the context
+- Make it informative yet accessible
+- Use proper grammar and professional tone
+
+Context from research sources:
+{context}
+
+Write your summary below:"""
+
+    # PROMPT 2: Extract structured data for CSV
+    data_extraction_prompt = f"""You are a data extraction AI. Your task is to extract structured, quantifiable data from the context.
+
+User's Question: "{input_query}"
+
+STRICT REQUIREMENTS:
+- Extract ONLY numbers, percentages, dates, quantities, measurements
+- Include categorical labels (names, types, categories)
+- NO descriptive text or explanations
+- Focus on quantifiable data points
+- Return AT LEAST 10-20 data rows if available in context
+- Format as JSON with consistent column structure
+
+Format your response as:
+{{
+"data": [
+{{"metric": "value1", "category": "type1", "source": "source1", "value": "123", "unit": "unit1"}},
+{{"metric": "value2", "category": "type2", "source": "source2", "value": "456", "unit": "unit2"}}
+]
+}}
+
+Context from research sources:
+{context}
+
+Extract structured data below:"""
+
+    try:
+        # Generate paragraph summary
+        print("\n📝 Generating paragraph summary...")
+        summary_response = client.chat.completions.create(
+            model=LANGUAGE_MODEL,
+            messages=[
+                {"role": "system",
+                 "content": "You are an expert research analyst who writes clear, informative summaries."},
+                {"role": "user", "content": summary_prompt}
+            ],
+            temperature=0.7,
+            stream=False
+        )
+        summary_text = summary_response.choices[0].message.content
+
+        # Generate structured data
+        print("📊 Extracting structured data...")
+        data_response = client.chat.completions.create(
+            model=LANGUAGE_MODEL,
+            messages=[
+                {"role": "system",
+                 "content": "You are a data extraction specialist. Return only valid JSON with structured data."},
+                {"role": "user", "content": data_extraction_prompt}
+            ],
+            temperature=0.3,
+            stream=False
+        )
+        data_text = data_response.choices[0].message.content
+
+        return summary_text, data_text
+
+    except Exception as e:
+        print(f"❌ Error generating responses: {e}")
+        return None, None
+
+
 ####################################################################################################
 # MAIN EXECUTION
 ####################################################################################################
 
 if __name__ == "__main__":
+    print("🔥 RAG SYSTEM WITH DUAL OUTPUT (SUMMARY + CSV) 🔥")
+    print("=" * 60)
+    print("✅ Scrapes web pages AND PDF documents")
+    print("✅ Generates paragraph summaries + structured CSV data")
+    print("=" * 60)
+
     initial_query = input("What topic do you want to research? ")
 
     # Use smart pipeline
@@ -401,7 +579,7 @@ if __name__ == "__main__":
 
     print("\n" + "=" * 50)
     if scraped_new:
-        print("✅ Vector store built successfully with new data")
+        print("✅ Vector store built successfully with new data (including PDFs)")
     else:
         print("✅ Using existing vector store")
     print("=" * 50 + "\n")
@@ -433,66 +611,41 @@ if __name__ == "__main__":
             print()
         print("-" * 50)
 
-        # Prepare context and prompt
+        # Prepare context
         context = "\n".join([f"- {chunk}" for chunk, _ in results])
-        prompt = f"""You are a data analysis AI assistant. Your task is to:
 
-1. ANALYZE the provided context thoroughly
-2. EXTRACT specific data points, facts, numbers, dates, names, categories, etc.
-3. IDENTIFY patterns, relationships, and key insights
-4. ORGANIZE the extracted information into structured data
+        # Generate BOTH summary and structured data
+        summary_text, data_text = generate_dual_response(context, input_query)
 
-STRICT REQUIREMENTS:
-- Extract only numbers, percentages, dates, quantities, measurements
-- Use the contexts thats provided and try to extract the necessary numerical values from the texts 
-- Include only categorical labels (like names, types, categories)
-- NO descriptive text, explanations, or sentences
-- Focus on quantifiable data points
-- I want a properly filled up CSV file. Not just 5 different values.
+        if not summary_text or not data_text:
+            print("Failed to generate responses. Please try again.")
+            continue
 
-For the user's question: "{input_query}"
+        # Display paragraph summary
+        print("\n" + "=" * 60)
+        print("📝 PARAGRAPH SUMMARY:")
+        print("=" * 60)
+        print(summary_text)
+        print("=" * 60)
 
-Please:
-- Extract relevant data points from the context
-- Analyze relationships between different pieces of information  
-- Identify key metrics, trends, or patterns
-- Organize findings into columns that make sense for the data
+        # Display structured data
+        print("\n" + "=" * 60)
+        print("📊 STRUCTURED DATA:")
+        print("=" * 60)
+        print(data_text)
+        print("=" * 60)
 
-If you find structured data, format as:
-{{
-"data": [
-{{"metric": "value1", "category": "type1", "source": "web", "value": "123"}},
-{{"metric": "value2", "category": "type2", "source": "web", "value": "456"}}
-]
-}}
+        # Save options
+        print("\n" + "-" * 40)
+        save_choice = input("\nSave results? (y/n): ").strip().lower()
+        if save_choice == 'y':
+            # Save paragraph summary
+            summary_file = save_paragraph_summary(summary_text, input_query)
 
-If no clear structured data exists, provide analytical insights in organized bullet points.
+            # Save CSV data
+            csv_file = save_response_as_csv(data_text, input_query)
 
-Context from research:
-{context}
-
-Focus on extracting and analyzing actual data points, not just reformatting text."""
-
-        try:
-            response = client.chat.completions.create(
-                model=LANGUAGE_MODEL,
-                messages=[
-                    {"role": "system", "content": prompt},
-                    {"role": "user", "content": input_query},
-                ],
-                stream=False,
-            )
-
-            response_text = response.choices[0].message.content
-            print("\n\nResponse:")
-            print(response_text)
-            print("\n" + "-" * 40)
-
-            save_choice = input("\nSave as CSV? (y/n): ").strip().lower()
-            if save_choice == 'y':
-                saved_file = save_response_as_csv(response_text, input_query)
-                if saved_file:
-                    print(f"File saved: {saved_file}")
-
-        except Exception as e:
-            print(f"Error generating response: {e}")
+            if summary_file and csv_file:
+                print(f"\n✅ Files saved successfully:")
+                print(f"   📝 Summary: {summary_file}")
+                print(f"   📊 Data: {csv_file}")

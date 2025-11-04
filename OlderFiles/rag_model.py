@@ -98,7 +98,7 @@ class Config:
     OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "sk-placeholder-key")
     FIRECRAWL_API_KEY = os.getenv("FIRECRAWL_API_KEY", "")
     EMBEDDING_VERSION = os.getenv("EMBEDDING_VERSION", "v1")
-    CHROMA_PERSIST_DIR = os.getenv("CHROMA_PERSIST_DIR", "./chroma_db")
+    CHROMA_PERSIST_DIR = os.getenv("CHROMA_PERSIST_DIR", "../chroma_db")
     EMBEDDING_DIM = 1536  # OpenAI text-embedding-3-small dimension
     MAX_CHUNK_SIZE = 512
     CHUNK_OVERLAP = 50
