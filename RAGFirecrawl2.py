@@ -29,11 +29,11 @@ SIMILARITY_THRESHOLD = 0.3
 
 # Validate API keys
 if not OPENAI_API_KEY:
-    print("❌ ERROR: OPENAI_API_KEY not found in .env file")
+    print("ERROR: OPENAI_API_KEY not found in .env file")
     sys.exit(1)
 
 if not FIRECRAWL_API_KEY:
-    print("⚠️  WARNING: FIRECRAWL_API_KEY not found in .env file")
+    print("WARNING: FIRECRAWL_API_KEY not found in .env file")
     print("Web scraping will not work. You can only query existing data.")
 
 app = Firecrawl(api_key=FIRECRAWL_API_KEY)
@@ -124,12 +124,11 @@ def check_existing_relevance(collection, query, similarity_threshold=SIMILARITY_
                     relevant_results.append((doc, distance))
 
             if len(relevant_results) >= 3:
-                print(f"✅ Found {len(relevant_results)} highly relevant existing documents")
+                print(f"Found {len(relevant_results)} highly relevant existing documents")
                 print(f"Best match distance: {min([d for _, d in relevant_results]):.3f}")
                 return True, relevant_results
 
-        print(
-            f"⚠️  Only {len(relevant_results) if 'relevant_results' in locals() else 0} relevant documents found (need at least 3)")
+        print(f"Only {len(relevant_results) if 'relevant_results' in locals() else 0} relevant documents found (need at least 3)")
         return False, []
 
     except Exception as e:
@@ -265,14 +264,14 @@ Be specific to the query domain. Return 5-10 relevant columns."""
 
         if json_match:
             schema = json.loads(json_match.group())
-            print(f"✅ Inferred CSV schema with {len(schema['columns'])} columns")
+            print(f"Inferred CSV schema with {len(schema['columns'])} columns")
             return schema
         else:
-            print("⚠️  Could not infer schema, using default")
+            print("Could not infer schema, using default")
             return None
 
     except Exception as e:
-        print(f"❌ Error inferring schema: {e}")
+        print(f"Error inferring schema: {e}")
         return None
 
 
@@ -333,7 +332,7 @@ Extract structured data:"""
         return response.choices[0].message.content
 
     except Exception as e:
-        print(f"❌ Error extracting data: {e}")
+        print(f"Error extracting data: {e}")
         return None
 
 
@@ -355,35 +354,35 @@ def save_response_as_csv(response_text, query, filename=None):
 
                 # Validation checks
                 if len(df) < 5:
-                    print(f"⚠️  WARNING: Only {len(df)} rows extracted. Data may be insufficient.")
+                    print(f"WARNING: Only {len(df)} rows extracted. Data may be insufficient.")
 
                 if len(df.columns) < 3:
-                    print(f"⚠️  WARNING: Only {len(df.columns)} columns. Consider refining query.")
+                    print(f"WARNING: Only {len(df.columns)} columns. Consider refining query.")
 
                 # Save CSV
                 df.to_csv(filename, index=False)
 
                 # Print summary
-                print(f"\n✅ CSV SAVED: {filename}")
-                print(f"   📊 Rows: {len(df)}")
-                print(f"   📋 Columns: {list(df.columns)}")
-                print(f"   💾 Size: {os.path.getsize(filename)} bytes")
+                print(f"\nCSV SAVED: {filename}")
+                print(f"   Rows: {len(df)}")
+                print(f"   Columns: {list(df.columns)}")
+                print(f"   Size: {os.path.getsize(filename)} bytes")
 
                 # Show preview
-                print("\n📄 Preview (first 5 rows):")
+                print("\nPreview (first 5 rows):")
                 print(df.head().to_string())
 
                 return filename
             else:
-                print("❌ No data array found in JSON")
+                print("No data array found in JSON")
                 return None
         else:
-            print("❌ Could not extract JSON from response")
+            print("Could not extract JSON from response")
             print("Response was:", response_text[:500])
             return None
 
     except Exception as e:
-        print(f"❌ Error saving CSV: {e}")
+        print(f"Error saving CSV: {e}")
         print(f"Response text: {response_text[:500]}")
         return None
 
@@ -402,10 +401,10 @@ def save_paragraph_summary(summary_text, query, filename=None):
             f.write(summary_text)
             f.write("\n\n" + "=" * 60 + "\n")
             f.write(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
-        print(f"✅ Summary saved to: {filename}")
+        print(f"Summary saved to: {filename}")
         return filename
     except Exception as e:
-        print(f"❌ Error saving summary: {e}")
+        print(f"Error saving summary: {e}")
         return None
 
 
@@ -415,23 +414,22 @@ def get_urls_from_llm(query):
 
 Generate a list of 10-15 **relevant** URLs that contain information, data, or analysis about the topic.
 
-✅ PREFERRED SOURCES (include these):
+PREFERRED SOURCES (include these):
 - Research papers and whitepapers (PDF format)
 - Government reports and official documents (PDF)
-- NASA, ESA, NOAA, government space/science sites
 - Major science news sites (Space.com, Phys.org, LiveScience, ScienceAlert, BBC Science)
 - University research pages and technical reports
 - Non-paywalled educational sites (.edu, .org, .gov)
 - Technical documentation and specification documents (PDF)
 
-✅ INCLUDE PDF FILES - These are valuable sources:
+INCLUDE PDF FILES - These are valuable sources:
 - Academic papers with .pdf extension
 - Technical reports and whitepapers
 - Government policy documents
 - Research institution publications
 - Conference proceedings
 
-❌ STILL AVOID:
+STILL AVOID:
 - Paywalled journal landing pages (but direct PDF links are OK)
 - Sites requiring login or authentication
 - Social media links
@@ -444,7 +442,7 @@ FORMAT STRICTLY AS RAW JSON ONLY:
 Mix both web pages AND PDF documents for comprehensive research."""
 
     try:
-        print("🤖 Asking LLM to find relevant URLs (including PDFs)...")
+        print("Asking LLM to find relevant URLs (including PDFs)...")
         response = client.chat.completions.create(
             model=LANGUAGE_MODEL,
             messages=[
@@ -463,21 +461,21 @@ Mix both web pages AND PDF documents for comprehensive research."""
             urls = data.get('urls', [])
             pdf_count = sum(1 for url in urls if url.lower().endswith('.pdf') or 'pdf' in url.lower())
             web_count = len(urls) - pdf_count
-            print(f"✅ LLM suggested {len(urls)} URLs ({pdf_count} PDFs, {web_count} web pages)")
+            print(f"LLM suggested {len(urls)} URLs ({pdf_count} PDFs, {web_count} web pages)")
             return urls
         else:
-            print("⚠️  Could not parse LLM response as JSON")
+            print("Could not parse LLM response as JSON")
             return []
 
     except Exception as e:
-        print(f"❌ Error getting URLs from LLM: {e}")
+        print(f"Error getting URLs from LLM: {e}")
         return []
 
 
 def extract_pdf_from_url(url):
     """Extract text from PDF URL using PyMuPDF and pdfplumber fallback"""
     try:
-        print(f"  📄 Downloading PDF from URL: {url}")
+        print(f"  Downloading PDF from URL: {url}")
         response = requests.get(url, timeout=30, headers={'User-Agent': 'Mozilla/5.0'})
         response.raise_for_status()
 
@@ -494,7 +492,7 @@ def extract_pdf_from_url(url):
         return " ".join(full_text)
 
     except Exception as e:
-        print(f"  ❌ PyMuPDF failed: {e}, trying pdfplumber.")
+        print(f"  PyMuPDF failed: {e}, trying pdfplumber.")
         try:
             with pdfplumber.open(BytesIO(response.content)) as pdf:
                 full_text = []
@@ -504,7 +502,7 @@ def extract_pdf_from_url(url):
                         full_text.append(text)
                 return " ".join(full_text)
         except Exception as e2:
-            print(f"  ❌ pdfplumber also failed: {e2}")
+            print(f"  pdfplumber also failed: {e2}")
             return None
 
 
@@ -514,10 +512,10 @@ def research_and_scrape(query):
     urls = get_urls_from_llm(query)
 
     if not urls:
-        print("❌ No URLs received from LLM")
+        print("No URLs received from LLM")
         return []
 
-    print(f"\n🔍 Scraping {len(urls)} URLs...")
+    print(f"\nScraping {len(urls)} URLs...")
 
     for idx, url in enumerate(urls, 1):
         try:
@@ -530,24 +528,24 @@ def research_and_scrape(query):
                 if pdf_text:
                     chunks = chunk_text(pdf_text)
                     dataset.extend(chunks)
-                    print(f"  ✅ Added {len(chunks)} chunks from PDF")
+                    print(f"  Added {len(chunks)} chunks from PDF")
                 else:
-                    print(f"  ⚠️  Could not extract text from PDF")
+                    print(f"  Could not extract text from PDF")
             else:
                 scrape_result = app.scrape(url, formats=["markdown"], timeout=15)
                 if scrape_result and 'markdown' in scrape_result:
                     chunks = chunk_text(scrape_result.markdown)
                     dataset.extend(chunks)
-                    print(f"  ✅ Added {len(chunks)} chunks from web page")
+                    print(f"  Added {len(chunks)} chunks from web page")
                 else:
-                    print(f"  ⚠️  No content extracted from web page")
+                    print(f"  No content extracted from web page")
 
             time.sleep(0.5)
 
         except Exception as e:
-            print(f"  ❌ Failed to process {file_type}: {str(e)}")
+            print(f"  Failed to process {file_type}: {str(e)}")
 
-    print(f"\n✅ Total chunks collected: {len(dataset)}")
+    print(f"\nTotal chunks collected: {len(dataset)}")
     return dataset
 
 
@@ -559,23 +557,23 @@ def smart_research_pipeline(query):
         is_relevant, existing_results = check_existing_relevance(collection, query)
 
         if is_relevant:
-            print("📄 Using existing relevant data - no new scraping needed")
+            print("Using existing relevant data - no new scraping needed")
             return collection, existing_results, False
 
-    print("🔍 No relevant existing data found - proceeding with new research")
+    print("No relevant existing data found - proceeding with new research")
     dataset = research_and_scrape(query)
 
     if not dataset:
-        print("\n⚠️  No new data could be scraped.")
+        print("\nNo new data could be scraped.")
         if collection and existing_count > 0:
-            print("💡 Falling back to existing database.")
+            print("Falling back to existing database.")
             return collection, None, False
         else:
-            print("❌ No data available.")
+            print("No data available.")
             return None, None, False
 
     collection = build_vector_store(dataset)
-    print(f"✅ Added {len(dataset)} new chunks to database")
+    print(f"Added {len(dataset)} new chunks to database")
     check_chromadb_storage()
 
     return collection, None, True
@@ -606,7 +604,7 @@ Write your summary below:"""
 
     try:
         # Generate paragraph summary
-        print("\n📝 Generating paragraph summary...")
+        print("\nGenerating paragraph summary...")
         summary_response = client.chat.completions.create(
             model=LANGUAGE_MODEL,
             messages=[
@@ -619,13 +617,13 @@ Write your summary below:"""
         summary_text = summary_response.choices[0].message.content
 
         # Generate structured data with schema
-        print("📊 Extracting structured data with inferred schema...")
+        print("Extracting structured data with inferred schema...")
         data_text = extract_structured_data_with_schema(context, input_query, schema)
 
         return summary_text, data_text
 
     except Exception as e:
-        print(f"❌ Error generating responses: {e}")
+        print(f"Error generating responses: {e}")
         return None, None
 
 
@@ -634,12 +632,12 @@ Write your summary below:"""
 ####################################################################################################
 
 if __name__ == "__main__":
-    print("🔥 IMPROVED RAG SYSTEM WITH BETTER CSV OUTPUT 🔥")
+    print("IMPROVED RAG SYSTEM WITH BETTER CSV OUTPUT")
     print("=" * 60)
-    print("✅ Intelligent schema inference for CSVs")
-    print("✅ Retrieves more context (15 chunks instead of 5)")
-    print("✅ Better data extraction prompts")
-    print("✅ CSV validation and preview")
+    print("Intelligent schema inference for CSVs")
+    print("Retrieves more context (15 chunks instead of 5)")
+    print("Better data extraction prompts")
+    print("CSV validation and preview")
     print("=" * 60)
 
     initial_query = input("\nWhat topic do you want to research? ")
@@ -652,9 +650,9 @@ if __name__ == "__main__":
 
     print("\n" + "=" * 50)
     if scraped_new:
-        print("✅ Vector store built successfully with new data")
+        print("Vector store built successfully with new data")
     else:
-        print("✅ Using existing vector store")
+        print("Using existing vector store")
     print("=" * 50 + "\n")
 
     # Interactive query loop
@@ -697,17 +695,17 @@ if __name__ == "__main__":
 
         # Display paragraph summary
         print("\n" + "=" * 60)
-        print("📝 PARAGRAPH SUMMARY:")
+        print("PARAGRAPH SUMMARY:")
         print("=" * 60)
         print(summary_text)
         print("=" * 60)
 
         # Save and display CSV
-        print("\n📊 Attempting to save structured data as CSV...")
+        print("\nAttempting to save structured data as CSV...")
         csv_file = save_response_as_csv(data_text, input_query)
 
         if not csv_file:
-            print("\n⚠️  CSV extraction failed. Raw data response:")
+            print("\nCSV extraction failed. Raw data response:")
             print(data_text[:500])
 
         # Save summary
@@ -716,4 +714,4 @@ if __name__ == "__main__":
         if save_choice == 'y':
             summary_file = save_paragraph_summary(summary_text, input_query)
             if summary_file:
-                print(f"✅ Summary saved: {summary_file}")
+                print(f"Summary saved: {summary_file}")
