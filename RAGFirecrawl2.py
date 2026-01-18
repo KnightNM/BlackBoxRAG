@@ -9,6 +9,7 @@ from chromadb.config import Settings
 import hashlib
 from firecrawl import Firecrawl
 
+
 import csv
 import json
 import pandas as pd
@@ -408,49 +409,130 @@ def save_paragraph_summary(summary_text, query, filename=None):
         return None
 
 
-def get_urls_from_llm(query):
-    """Use LLM to find relevant URLs for the query - NOW INCLUDES PDFs"""
-    prompt = f"""Given the research topic: "{query}"
-
-Generate a list of 10-15 **relevant** URLs that contain information, data, or analysis about the topic.
-
-PREFERRED SOURCES (include these):
-- Research papers and whitepapers (PDF format)
-- Government reports and official documents (PDF)
-- Major science news sites (Space.com, Phys.org, LiveScience, ScienceAlert, BBC Science)
-- University research pages and technical reports
-- Non-paywalled educational sites (.edu, .org, .gov)
-- Technical documentation and specification documents (PDF)
-
-INCLUDE PDF FILES - These are valuable sources:
-- Academic papers with .pdf extension
-- Technical reports and whitepapers
-- Government policy documents
-- Research institution publications
-- Conference proceedings
-
-STILL AVOID:
-- Paywalled journal landing pages (but direct PDF links are OK)
-- Sites requiring login or authentication
-- Social media links
-- Video links
-- Abstract-only pages without full content
-
-FORMAT STRICTLY AS RAW JSON ONLY:
-{{"urls": ["https://example.com/page1", "https://example.com/report.pdf", "https://site.com/paper.pdf", ...]}}
-
-Mix both web pages AND PDF documents for comprehensive research."""
+def extract_pdf_from_url(url):
+    """Extract text from PDF URL with proper error handling"""
+    response = None  # Initialize here for scope
 
     try:
-        print("Asking LLM to find relevant URLs (including PDFs)...")
+        print(f"  Downloading PDF from URL: {url}")
+        response = requests.get(
+            url,
+            timeout=30,
+            headers={'User-Agent': 'Mozilla/5.0'},
+            allow_redirects=True,  # Follow redirects
+            verify=True  # SSL verification
+        )
+        response.raise_for_status()
+
+        # Try PyMuPDF first
+        try:
+            pdf_document = fitz.open(stream=response.content, filetype="pdf")
+            full_text = []
+
+            for page_num in range(len(pdf_document)):
+                page = pdf_document.load_page(page_num)
+                text = page.get_text()
+                if text.strip():
+                    full_text.append(text)
+
+            pdf_document.close()
+
+            if full_text:
+                return " ".join(full_text)
+            else:
+                print(f"  PyMuPDF extracted 0 text")
+
+        except Exception as e:
+            print(f"  PyMuPDF failed: {e}")
+
+        # Try pdfplumber fallback
+        try:
+            with pdfplumber.open(BytesIO(response.content)) as pdf:
+                full_text = []
+                for page in pdf.pages:
+                    text = page.extract_text()
+                    if text:
+                        full_text.append(text)
+
+                if full_text:
+                    return " ".join(full_text)
+                else:
+                    print(f"  pdfplumber extracted 0 text")
+
+        except Exception as e2:
+            print(f"  pdfplumber also failed: {e2}")
+
+        return None
+
+    except requests.exceptions.SSLError as e:
+        print(f"  SSL Error: {e}")
+        # Try without SSL verification as last resort
+        try:
+            response = requests.get(url, timeout=30, verify=False,
+                                    headers={'User-Agent': 'Mozilla/5.0'})
+            response.raise_for_status()
+
+            pdf_document = fitz.open(stream=response.content, filetype="pdf")
+            full_text = []
+            for page_num in range(len(pdf_document)):
+                page = pdf_document.load_page(page_num)
+                text = page.get_text()
+                if text.strip():
+                    full_text.append(text)
+            pdf_document.close()
+            return " ".join(full_text) if full_text else None
+        except:
+            return None
+
+    except Exception as e:
+        print(f"  Download failed: {e}")
+        return None
+
+
+def get_urls_from_llm(query):
+    """Use LLM to find relevant URLs - IMPROVED to avoid paywalls and bad PDFs"""
+    prompt = f"""Given the research topic: "{query}"
+
+Generate 15-20 URLs that are ACTUALLY ACCESSIBLE and contain useful information.
+
+✅ PRIORITIZE THESE (they usually work):
+- Wikipedia articles (very reliable)
+- Government websites (.gov) - NOT old archived PDFs
+- Educational institutions (.edu) - prefer web pages over PDFs
+- Major news sites (BBC, Reuters, NPR, The Guardian)
+- Open-access science sites (ScienceDaily, Phys.org, Space.com)
+- Public organization sites (.org)
+
+⚠️ AVOID THESE (they often fail):
+- JSTOR, ScienceDirect, Taylor & Francis (paywalled)
+- Old archived PDFs from .gov sites (often 404)
+- PMC/PubMed PDFs (often 403 forbidden)
+- Academic publisher PDFs (usually blocked)
+- Sites requiring authentication
+
+🎯 PREFERENCE ORDER:
+1. Wikipedia (always works)
+2. Government web pages (not PDFs)
+3. News articles
+4. Educational web pages
+5. Open PDFs from arxiv.org or similar
+6. Organization websites
+
+Return ONLY valid JSON:
+{{"urls": ["https://en.wikipedia.org/...", "https://example.gov/page", ...]}}
+
+Focus on WEB PAGES over PDFs. Include maximum 3-4 PDFs, only from known open-access sources."""
+
+    try:
+        print("Asking LLM to find accessible URLs...")
         response = client.chat.completions.create(
             model=LANGUAGE_MODEL,
             messages=[
                 {"role": "system",
-                 "content": "You are a research assistant that finds authoritative web sources and PDF documents. Return only valid JSON."},
+                 "content": "You find ACCESSIBLE web sources. Prioritize Wikipedia and reliable web pages over PDFs. Return only valid JSON."},
                 {"role": "user", "content": prompt}
             ],
-            temperature=0.7
+            temperature=0.6
         )
 
         response_text = response.choices[0].message.content.strip()
@@ -459,9 +541,9 @@ Mix both web pages AND PDF documents for comprehensive research."""
         if json_match:
             data = json.loads(json_match.group())
             urls = data.get('urls', [])
-            pdf_count = sum(1 for url in urls if url.lower().endswith('.pdf') or 'pdf' in url.lower())
+            pdf_count = sum(1 for url in urls if url.lower().endswith('.pdf'))
             web_count = len(urls) - pdf_count
-            print(f"LLM suggested {len(urls)} URLs ({pdf_count} PDFs, {web_count} web pages)")
+            print(f"LLM suggested {len(urls)} URLs ({web_count} web pages, {pdf_count} PDFs)")
             return urls
         else:
             print("Could not parse LLM response as JSON")
@@ -472,42 +554,13 @@ Mix both web pages AND PDF documents for comprehensive research."""
         return []
 
 
-def extract_pdf_from_url(url):
-    """Extract text from PDF URL using PyMuPDF and pdfplumber fallback"""
-    try:
-        print(f"  Downloading PDF from URL: {url}")
-        response = requests.get(url, timeout=30, headers={'User-Agent': 'Mozilla/5.0'})
-        response.raise_for_status()
-
-        pdf_document = fitz.open(stream=response.content, filetype="pdf")
-        full_text = []
-
-        for page_num in range(len(pdf_document)):
-            page = pdf_document.load_page(page_num)
-            text = page.get_text()
-            if text.strip():
-                full_text.append(text)
-
-        pdf_document.close()
-        return " ".join(full_text)
-
-    except Exception as e:
-        print(f"  PyMuPDF failed: {e}, trying pdfplumber.")
-        try:
-            with pdfplumber.open(BytesIO(response.content)) as pdf:
-                full_text = []
-                for page in pdf.pages:
-                    text = page.extract_text()
-                    if text:
-                        full_text.append(text)
-                return " ".join(full_text)
-        except Exception as e2:
-            print(f"  pdfplumber also failed: {e2}")
-            return None
+FIRECRAWL_RATE_LIMIT_DELAY = 6  # seconds between requests
+FIRECRAWL_MAX_RETRIES = 3
+FIRECRAWL_RETRY_DELAY = 5  # seconds to wait on rate limit
 
 
 def research_and_scrape(query):
-    """Get URLs from LLM then scrape them"""
+    """Scrape with better error handling, retries, and rate limit handling"""
     dataset = []
     urls = get_urls_from_llm(query)
 
@@ -516,64 +569,119 @@ def research_and_scrape(query):
         return []
 
     print(f"\nScraping {len(urls)} URLs...")
+    successful_scrapes = 0
+    rate_limit_hits = 0
 
     for idx, url in enumerate(urls, 1):
-        try:
-            is_pdf = url.lower().endswith('.pdf') or 'pdf' in url.lower()
-            file_type = "PDF" if is_pdf else "Web Page"
-            print(f"[{idx}/{len(urls)}] Scraping {file_type}: {url}")
+        retry_count = 0
+        success = False
 
-            if is_pdf:
-                pdf_text = extract_pdf_from_url(url)
-                if pdf_text:
-                    chunks = chunk_text(pdf_text)
-                    dataset.extend(chunks)
-                    print(f"  Added {len(chunks)} chunks from PDF")
+        while retry_count < FIRECRAWL_MAX_RETRIES and not success:
+            try:
+                is_pdf = url.lower().endswith('.pdf') or 'pdf' in url.lower()
+                file_type = "PDF" if is_pdf else "Web Page"
+
+                retry_suffix = f" (retry {retry_count + 1})" if retry_count > 0 else ""
+                print(f"[{idx}/{len(urls)}] {file_type}: {url}{retry_suffix}")
+
+                if is_pdf:
+                    pdf_text = extract_pdf_from_url(url)
+                    if pdf_text and len(pdf_text.strip()) > 100:
+                        chunks = chunk_text(pdf_text)
+                        dataset.extend(chunks)
+                        successful_scrapes += 1
+                        success = True
+                        print(f"  ✓ Added {len(chunks)} chunks from PDF")
+                    else:
+                        print(f"  ✗ PDF extraction failed or insufficient content")
+                        success = True  # Don't retry PDF failures
                 else:
-                    print(f"  Could not extract text from PDF")
-            else:
-                scrape_result = app.scrape(url, formats=["markdown"], timeout=15)
-                if scrape_result and 'markdown' in scrape_result:
-                    chunks = chunk_text(scrape_result.markdown)
-                    dataset.extend(chunks)
-                    print(f"  Added {len(chunks)} chunks from web page")
+                    # Firecrawl scrape with timeout
+                    scrape_result = app.scrape(url, formats=["markdown"], timeout=30)
+
+                    if scrape_result and 'markdown' in scrape_result:
+                        content = scrape_result.markdown
+                        if len(content.strip()) > 100:
+                            chunks = chunk_text(content)
+                            dataset.extend(chunks)
+                            successful_scrapes += 1
+                            success = True
+                            print(f"  ✓ Added {len(chunks)} chunks")
+                        else:
+                            print(f"  ✗ Insufficient content extracted")
+                            success = True  # Don't retry empty content
+                    else:
+                        print(f"  ✗ No content extracted")
+                        success = True  # Don't retry no content
+
+                # Rate limit delay between successful requests
+                if success:
+                    time.sleep(FIRECRAWL_RATE_LIMIT_DELAY)
+
+            except Exception as e:
+                error_msg = str(e).lower()
+
+                # Check if it's a rate limit error
+                if 'rate limit' in error_msg or '429' in error_msg or 'too many requests' in error_msg:
+                    rate_limit_hits += 1
+                    retry_count += 1
+
+                    if retry_count < FIRECRAWL_MAX_RETRIES:
+                        wait_time = FIRECRAWL_RETRY_DELAY * retry_count  # Exponential backoff
+                        print(f"  ⚠️  Rate limit hit! Waiting {wait_time}s before retry...")
+                        time.sleep(wait_time)
+                    else:
+                        print(f"  ✗ Rate limit exceeded after {FIRECRAWL_MAX_RETRIES} retries")
+                        success = True  # Stop retrying
                 else:
-                    print(f"  No content extracted from web page")
+                    # Non-rate-limit error
+                    print(f"  ✗ Error: {str(e)[:100]}")
+                    success = True  # Don't retry other errors
 
-            time.sleep(0.5)
+            # Early success check
+            if successful_scrapes >= 5 and len(dataset) >= 100:
+                print(f"\n✓ Sufficient data collected ({len(dataset)} chunks from {successful_scrapes} sources)")
+                break
 
-        except Exception as e:
-            print(f"  Failed to process {file_type}: {str(e)}")
+    print(f"\nScraping complete:")
+    print(f"  Successful: {successful_scrapes}/{len(urls)}")
+    print(f"  Rate limit hits: {rate_limit_hits}")
+    print(f"  Total chunks: {len(dataset)}")
 
-    print(f"\nTotal chunks collected: {len(dataset)}")
+    if len(dataset) < 20:
+        print(f"  ⚠️  WARNING: Only {len(dataset)} chunks collected - this may be insufficient")
+
     return dataset
 
 
+
+
 def smart_research_pipeline(query):
-    """Smart pipeline that checks existing data first"""
+    """Smart pipeline that checks existing data first - STRICT RAG ONLY"""
     collection, existing_count = check_chromadb_storage()
 
     if collection and existing_count > 0:
         is_relevant, existing_results = check_existing_relevance(collection, query)
 
         if is_relevant:
-            print("Using existing relevant data - no new scraping needed")
+            print("✓ Using existing relevant data - no new scraping needed")
             return collection, existing_results, False
+        else:
+            print("✗ Existing data not relevant enough - will scrape new data")
 
-    print("No relevant existing data found - proceeding with new research")
+    # Proceed with new research
+    print("Starting new research and web scraping...")
     dataset = research_and_scrape(query)
 
     if not dataset:
-        print("\nNo new data could be scraped.")
-        if collection and existing_count > 0:
-            print("Falling back to existing database.")
-            return collection, None, False
-        else:
-            print("No data available.")
-            return None, None, False
+        print("\n ERROR: No new data could be scraped.")
+        print("Cannot proceed without relevant data.")
+        # REMOVED: Fallback to existing database
+        # This keeps it strictly RAG - no data = no response
+        return None, None, False
 
     collection = build_vector_store(dataset)
-    print(f"Added {len(dataset)} new chunks to database")
+    print(f"✓ Added {len(dataset)} new chunks to database")
     check_chromadb_storage()
 
     return collection, None, True
@@ -662,7 +770,7 @@ if __name__ == "__main__":
             print("Exiting...")
             break
 
-        # Retrieve MORE context (15 instead of 5)
+        # Retrieve context
         if existing_relevant and not scraped_new:
             results = existing_relevant[:15]
             print(f"Using {len(results)} existing relevant results")
@@ -670,21 +778,41 @@ if __name__ == "__main__":
             results = retrieve(collection, input_query, top_n=15)
             print(f"Retrieved {len(results)} results for query: '{input_query}'")
 
+        # STRICT: Check if we have relevant results
         if not results:
-            print("No relevant information found.")
+            print("\nERROR: No relevant information found in database.")
+            print("This query cannot be answered with the current data.")
+            print("Please research a related topic first.\n")
             continue
 
-        # Display top results only
+        # Check similarity threshold
+        SIMILARITY_THRESHOLD = 0.5
+        relevant_results = [r for r in results if r[1] < SIMILARITY_THRESHOLD]
+
+        if len(relevant_results) < 3:
+            print(f"\nERROR: Only {len(relevant_results)} relevant results found.")
+            print(f"Need at least 3 relevant sources (similarity < {SIMILARITY_THRESHOLD}).")
+            print("The database doesn't contain relevant information for this query.")
+            print("Consider researching this topic first.\n")
+            continue
+
+        # Use only relevant results
+        print(f"\n✓ Found {len(relevant_results)} relevant results (using top 15 for context)")
+
+        # Display top results
         print("\n" + "-" * 50)
-        print(f"Top 3 results (using {len(results)} total for context):")
-        for i, (chunk, distance) in enumerate(results[:3]):
+        print("Top 3 most relevant results:")
+        for i, (chunk, distance) in enumerate(relevant_results[:3]):
             print(f"Result {i + 1} (similarity: {distance:.3f}):")
             print(f"  {chunk[:200]}...")
             print()
         print("-" * 50)
 
-        # Prepare EXPANDED context
-        context = "\n\n".join([f"Source {i + 1}:\n{chunk}" for i, (chunk, _) in enumerate(results)])
+        # Prepare context from relevant results only
+        context = "\n\n".join([
+            f"Source {i + 1}:\n{chunk}"
+            for i, (chunk, _) in enumerate(relevant_results[:15])
+        ])
 
         # Generate responses
         summary_text, data_text = generate_dual_response(context, input_query)
@@ -693,7 +821,7 @@ if __name__ == "__main__":
             print("Failed to generate responses. Please try again.")
             continue
 
-        # Display paragraph summary
+        # Display results
         print("\n" + "=" * 60)
         print("PARAGRAPH SUMMARY:")
         print("=" * 60)
