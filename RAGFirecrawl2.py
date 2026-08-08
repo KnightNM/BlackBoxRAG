@@ -146,14 +146,7 @@ def get_gemini_embeddings(texts, batch_size=100, task_type="RETRIEVAL_DOCUMENT")
         embeddings = []
         for start in range(0, len(texts), batch_size):
             batch = texts[start:start + batch_size]
-            response = get_gemini_client().models.embed_content(
-                model=EMBEDDING_MODEL,
-                contents=batch,
-                config=types.EmbedContentConfig(
-                    task_type=task_type,
-                    output_dimensionality=EMBEDDING_DIMENSIONS,
-                ),
-            )
+            response = _embed_batch_with_retry(batch, task_type)
             embeddings.extend(item.values for item in response.embeddings or [])
         if len(embeddings) != len(texts):
             raise ProviderError("Embedding provider returned an unexpected result count")
@@ -162,6 +155,33 @@ def get_gemini_embeddings(texts, batch_size=100, task_type="RETRIEVAL_DOCUMENT")
         raise
     except Exception as exc:
         raise ProviderError("Gemini embedding request failed") from exc
+
+
+def _embed_batch_with_retry(batch, task_type):
+    """Embed one batch, honoring Gemini's rolling-quota retry guidance."""
+    for attempt in range(settings.gemini_max_retries):
+        try:
+            return get_gemini_client().models.embed_content(
+                model=EMBEDDING_MODEL,
+                contents=batch,
+                config=types.EmbedContentConfig(
+                    task_type=task_type,
+                    output_dimensionality=EMBEDDING_DIMENSIONS,
+                ),
+            )
+        except Exception as exc:
+            message = str(exc)
+            is_rate_limit = "429" in message or "RESOURCE_EXHAUSTED" in message
+            if not is_rate_limit or attempt == settings.gemini_max_retries - 1:
+                raise
+
+            match = re.search(r"retry in ([0-9.]+)s", message, flags=re.IGNORECASE)
+            suggested = float(match.group(1)) if match else 5.0 * (2**attempt)
+            delay = min(max(suggested + 1.0, 1.0), 60.0)
+            print(f"Gemini embedding quota reached; retrying in {delay:.1f}s")
+            time.sleep(delay)
+
+    raise RuntimeError("Gemini embedding retry loop exited unexpectedly")
 
 
 def get_gemini_embedding(text):
@@ -629,7 +649,7 @@ def research_and_scrape(query):
                 if is_pdf:
                     pdf_text = extract_pdf_from_url(url)
                     if pdf_text and len(pdf_text.strip()) > 100:
-                        chunks = chunk_text(pdf_text)
+                        chunks = chunk_text(pdf_text)[:settings.max_chunks_per_source]
                         retrieved_at = datetime.now().isoformat()
                         dataset.extend({
                             "text": chunk,
@@ -658,7 +678,7 @@ def research_and_scrape(query):
                     )
                     if content:
                         if len(content.strip()) > 100:
-                            chunks = chunk_text(content)
+                            chunks = chunk_text(content)[:settings.max_chunks_per_source]
                             retrieved_at = datetime.now().isoformat()
                             dataset.extend({
                                 "text": chunk,
@@ -700,7 +720,11 @@ def research_and_scrape(query):
                     print(f"  ✗ Error: {str(e)[:100]}")
                     success = True  # Don't retry other errors
 
-        if successful_scrapes >= 5 and len(dataset) >= 100:
+        if (
+            successful_scrapes >= settings.min_research_sources
+            and len(dataset) >= settings.max_research_chunks
+        ):
+            dataset = dataset[:settings.max_research_chunks]
             print(
                 f"\n✓ Sufficient data collected "
                 f"({len(dataset)} chunks from {successful_scrapes} sources)"

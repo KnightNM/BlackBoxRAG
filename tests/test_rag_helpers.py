@@ -62,6 +62,30 @@ def test_gemini_embeddings_preserve_batch_and_task_type(monkeypatch):
     }
 
 
+def test_gemini_embeddings_retry_rate_limits(monkeypatch):
+    attempts = 0
+    delays = []
+
+    class FakeModels:
+        def embed_content(self, **_options):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise RuntimeError("429 RESOURCE_EXHAUSTED. Please retry in 0.1s.")
+            return SimpleNamespace(embeddings=[SimpleNamespace(values=[1.0])])
+
+    monkeypatch.setattr(
+        rag,
+        "get_gemini_client",
+        lambda: SimpleNamespace(models=FakeModels()),
+    )
+    monkeypatch.setattr(rag.time, "sleep", delays.append)
+
+    assert rag.get_gemini_embeddings(["text"]) == [[1.0]]
+    assert attempts == 2
+    assert delays == [1.1]
+
+
 def test_firecrawl_scrape_timeout_uses_milliseconds(monkeypatch):
     observed = {}
 
@@ -82,6 +106,34 @@ def test_firecrawl_scrape_timeout_uses_milliseconds(monkeypatch):
 
     assert dataset
     assert observed["timeout"] == rag.settings.outbound_timeout_seconds * 1000
+
+
+def test_research_caps_chunks_to_configured_limit(monkeypatch):
+    class FakeDocument:
+        markdown = " ".join(f"word-{index}" for index in range(2_000))
+
+    class FakeFirecrawl:
+        def scrape(self, _url, **_options):
+            return FakeDocument()
+
+    monkeypatch.setattr(rag, "get_urls_from_llm", lambda _query: ["https://example.com"])
+    monkeypatch.setattr(rag, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(rag, "get_firecrawl_client", FakeFirecrawl)
+    monkeypatch.setattr(rag.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        rag,
+        "settings",
+        SimpleNamespace(
+            outbound_timeout_seconds=30,
+            max_research_chunks=2,
+            max_chunks_per_source=2,
+            min_research_sources=1,
+        ),
+    )
+
+    dataset = rag.research_and_scrape("topic")
+
+    assert len(dataset) == 2
 
 
 def test_research_fails_before_scraping_when_provider_is_unavailable(monkeypatch):

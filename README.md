@@ -76,6 +76,10 @@ queried; research each topic again to create its Gemini collection.
 
 The default `gemini-embedding-001` model is used because this pipeline embeds text chunks. Document
 and query embeddings use Gemini's `RETRIEVAL_DOCUMENT` and `RETRIEVAL_QUERY` task types.
+The default free-tier profile stores 20 chunks per topic, draws them from at least three sources,
+and takes at most eight chunks from any one source. This preserves source diversity while leaving
+Gemini quota for retrieval queries. Paid deployments can raise these environment limits. Transient
+Gemini quota responses are retried using the provider's suggested delay.
 
 For multi-process deployment, replace the in-memory request limiter and ingestion lock with shared
 Redis/database coordination. Establish backup, retention, and deletion policies appropriate to the
