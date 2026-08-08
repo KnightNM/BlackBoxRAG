@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, RAGContext-KnightNM]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run ruff check app_config.py backend_API.py RAGFirecrawl2.py url_security.py tests
+      - run: uv run pytest --cov --cov-report=term-missing
+      # Chroma's current advisory affects its unauthenticated HTTP server. This app uses only
+      # PersistentClient in-process and never starts or exposes the Chroma server; see SECURITY.md.
+      - run: uv run pip-audit --ignore-vuln PYSEC-2026-311
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rag-front-end-new
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: rag-front-end-new/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npm audit --audit-level=high

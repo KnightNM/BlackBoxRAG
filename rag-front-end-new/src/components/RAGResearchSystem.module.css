@@ -150,6 +150,15 @@
   color: #94a3b8;
 }
 
+.statusBadgeOffline {
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.statusDotOffline {
+  background: #ef4444;
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.8);
+}
+
 /* Error Box */
 .errorBox {
   display: flex;
@@ -713,6 +722,18 @@
   overflow: hidden;
 }
 
+.resultSource {
+  display: inline-block;
+  margin-top: 0.75rem;
+  color: #c084fc;
+  font-size: 0.8rem;
+  text-decoration: none;
+}
+
+.resultSource:hover {
+  text-decoration: underline;
+}
+
 .resultCard:hover .resultText {
   -webkit-line-clamp: unset;
 }
@@ -795,6 +816,7 @@
 }
 
 .summaryContent p {
+  white-space: pre-wrap;
   color: #cbd5e1;
   line-height: 1.8;
   font-size: 1.125rem;
