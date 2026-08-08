@@ -286,7 +286,7 @@ export default function RAGResearchSystem() {
               </div>
               <div className={styles.loadingStep}>
                 <div className={`${styles.loadingDot} ${styles.loadingDot3}`} />
-                <span>Vectorizing with OpenAI embeddings...</span>
+                <span>Vectorizing with Gemini embeddings...</span>
               </div>
             </div>
           </div>
@@ -462,7 +462,7 @@ export default function RAGResearchSystem() {
         <div className={styles.footer}>
           <div className={styles.footerContent}>
             <span>Powered by</span>
-            <span className={styles.footerBrand}>OpenAI</span>
+            <span className={styles.footerBrand}>Gemini</span>
             <span>×</span>
             <span className={styles.footerBrandPink}>ChromaDB</span>
             <span>×</span>

@@ -1,7 +1,7 @@
 # RAG Firecrawl Research API
 
 This repository contains a topic-scoped research pipeline and a React frontend. The backend uses
-Firecrawl search/scraping, OpenAI embeddings and generation, and persistent ChromaDB collections.
+Firecrawl search/scraping, Gemini embeddings and generation, and persistent ChromaDB collections.
 
 `rag-front-end-new/` is the canonical frontend.
 
@@ -10,7 +10,7 @@ Firecrawl search/scraping, OpenAI embeddings and generation, and persistent Chro
 - Python 3.11–3.13
 - [uv](https://docs.astral.sh/uv/)
 - Node.js 24+
-- OpenAI and Firecrawl API keys
+- Gemini and Firecrawl API keys
 
 ## Local setup
 
@@ -33,7 +33,7 @@ The default frontend is served at `http://localhost:5173`. Add that origin to `A
 when using Vite locally, for example:
 
 ```dotenv
-ALLOWED_ORIGINS=http://localhost:5173
+ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
 VITE_API_URL=http://localhost:8000
 ```
 
@@ -69,6 +69,13 @@ Each normalized topic receives its own Chroma collection. Ingestion computes all
 touching the current collection, populates a staging collection, and swaps it into place while
 holding a process lock. Every chunk retains source URL, source type, topic, retrieval time, and
 chunk index metadata.
+
+Gemini collections use a separate namespace because vectors from earlier OpenAI models are not
+compatible with Gemini embeddings. Existing OpenAI-backed collections remain on disk but are not
+queried; research each topic again to create its Gemini collection.
+
+The default `gemini-embedding-001` model is used because this pipeline embeds text chunks. Document
+and query embeddings use Gemini's `RETRIEVAL_DOCUMENT` and `RETRIEVAL_QUERY` task types.
 
 For multi-process deployment, replace the in-memory request limiter and ingestion lock with shared
 Redis/database coordination. Establish backup, retention, and deletion policies appropriate to the

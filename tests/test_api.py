@@ -54,6 +54,20 @@ def test_query_returns_provenance_and_distance(monkeypatch):
     assert result["csvData"] == [["42"]]
 
 
+def test_query_reports_provider_failure(monkeypatch):
+    monkeypatch.setattr(backend_API, "_resolve_query_collection", lambda _topic: object())
+
+    def fail_retrieval(*_args):
+        raise backend_API.rag.ProviderError("provider rejected credentials")
+
+    monkeypatch.setattr(backend_API.rag, "retrieve", fail_retrieval)
+
+    response = client.post("/api/query", json={"query": "What changed?", "topic": "Topic"})
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Query provider is unavailable"}
+
+
 def test_rejects_oversized_queries():
     response = client.post(
         "/api/query",

@@ -200,11 +200,14 @@ def _resolve_query_collection(topic: str | None):
             ) from exc
 
     names = [collection.name for collection in client.list_collections()]
-    candidates = [name for name in names if name.startswith("research_")]
+    candidates = [name for name in names if name.startswith(rag.collection_prefix())]
     if len(candidates) == 1:
         return client.get_collection(name=candidates[0])
-    if not candidates and "financial_data" in names:
-        return client.get_collection(name="financial_data")
+    if not candidates:
+        raise HTTPException(
+            status_code=404,
+            detail="No Gemini research data exists yet; research a topic first",
+        )
     raise HTTPException(
         status_code=400,
         detail="Topic is required when multiple research collections exist",
@@ -220,7 +223,11 @@ async def root():
 async def get_storage_info(_auth: ApiAuth):
     try:
         storage_bytes = rag.get_dir_size(rag.CHROMA_DB_PATH)
-        collections = rag.get_chroma_client().list_collections()
+        collections = [
+            collection
+            for collection in rag.get_chroma_client().list_collections()
+            if collection.name.startswith(rag.collection_prefix())
+        ]
         return StorageInfo(
             documents=sum(collection.count() for collection in collections),
             sizeMB=round(storage_bytes / (1024 * 1024), 2),

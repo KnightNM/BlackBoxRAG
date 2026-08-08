@@ -24,7 +24,10 @@ def _get_int(name: str, default: int, minimum: int = 1) -> int:
 
 
 def _get_origins() -> tuple[str, ...]:
-    raw = os.getenv("ALLOWED_ORIGINS", "http://localhost:5173")
+    raw = os.getenv(
+        "ALLOWED_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173",
+    )
     origins = tuple(origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip())
     if not origins or "*" in origins:
         raise RuntimeError("ALLOWED_ORIGINS must contain explicit origins; '*' is not allowed")
@@ -42,9 +45,10 @@ class AppSettings:
     bind_host: str
     api_key: str | None
     allowed_origins: tuple[str, ...]
-    openai_api_key: str | None
+    gemini_api_key: str | None
     firecrawl_api_key: str | None
     embedding_model: str
+    embedding_dimensions: int
     language_model: str
     chroma_db_path: Path
     max_request_chars: int
@@ -69,10 +73,11 @@ def load_settings() -> AppSettings:
         bind_host=os.getenv("BIND_HOST", "127.0.0.1"),
         api_key=os.getenv("RAG_API_KEY") or None,
         allowed_origins=_get_origins(),
-        openai_api_key=os.getenv("OPENAI_API_KEY") or None,
+        gemini_api_key=os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or None,
         firecrawl_api_key=os.getenv("FIRECRAWL_API_KEY") or None,
-        embedding_model=os.getenv("EMBEDDING_MODEL", "text-embedding-3-small"),
-        language_model=os.getenv("LANGUAGE_MODEL", "gpt-4-turbo"),
+        embedding_model=os.getenv("EMBEDDING_MODEL", "gemini-embedding-001"),
+        embedding_dimensions=_get_int("EMBEDDING_DIMENSIONS", 768),
+        language_model=os.getenv("LANGUAGE_MODEL", "gemini-3.6-flash"),
         chroma_db_path=_resolve_path(os.getenv("CHROMA_PERSIST_DIR", "./chroma_db")),
         max_request_chars=_get_int("MAX_REQUEST_CHARS", 2_000),
         max_research_concurrency=_get_int("MAX_RESEARCH_CONCURRENCY", 1),

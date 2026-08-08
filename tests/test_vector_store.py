@@ -46,7 +46,7 @@ def test_build_vector_store_replaces_same_count_data_atomically(monkeypatch):
     old = client.create_collection(name="research_topic", embedding_function=None)
     old.add(documents=["old"], embeddings=[[0.0]], ids=["old"], metadatas=[{}])
     monkeypatch.setattr(rag, "get_chroma_client", lambda: client)
-    monkeypatch.setattr(rag, "get_openai_embeddings", lambda texts: [[1.0] for _ in texts])
+    monkeypatch.setattr(rag, "get_gemini_embeddings", lambda texts: [[1.0] for _ in texts])
 
     collection = rag.build_vector_store(
         [{"text": "new", "source_url": "https://example.com/new", "source_type": "web"}],

@@ -26,3 +26,6 @@ No other advisory is ignored.
 
 OpenAI and Firecrawl keys were previously committed. They must be revoked, rotated, and purged from
 Git history. Removing `.env` from the current index does not erase earlier commits or forks.
+
+Gemini credentials must be supplied only through `GEMINI_API_KEY` or `GOOGLE_API_KEY` and must
+never be committed.

@@ -13,18 +13,20 @@ import fitz
 import pandas as pd
 import pdfplumber
 from firecrawl import Firecrawl
-from openai import OpenAI
+from google import genai
+from google.genai import types
 
 from app_config import settings
 from url_security import UnsafeUrlError, download_public_file, validate_public_http_url
 
 # --- Configuration ---
 EMBEDDING_MODEL = settings.embedding_model
+EMBEDDING_DIMENSIONS = settings.embedding_dimensions
 LANGUAGE_MODEL = settings.language_model
 CHROMA_DB_PATH = str(settings.chroma_db_path)
 SIMILARITY_THRESHOLD = 0.3
 
-_openai_client = OpenAI(api_key=settings.openai_api_key) if settings.openai_api_key else None
+_gemini_client = genai.Client(api_key=settings.gemini_api_key) if settings.gemini_api_key else None
 _firecrawl_client = (
     Firecrawl(api_key=settings.firecrawl_api_key) if settings.firecrawl_api_key else None
 )
@@ -32,10 +34,14 @@ _chroma_client = None
 _collection_swap_lock = threading.RLock()
 
 
-def get_openai_client():
-    if _openai_client is None:
-        raise RuntimeError("OPENAI_API_KEY is not configured")
-    return _openai_client
+class ProviderError(RuntimeError):
+    """Raised when an external AI provider cannot complete a request."""
+
+
+def get_gemini_client():
+    if _gemini_client is None:
+        raise RuntimeError("GEMINI_API_KEY is not configured")
+    return _gemini_client
 
 
 def get_firecrawl_client():
@@ -66,9 +72,17 @@ def get_dir_size(path):
 
 def collection_name_for_topic(topic):
     """Create a stable, Chroma-safe collection name for a research topic."""
-    normalized = re.sub(r"[^a-z0-9]+", "_", topic.lower()).strip("_")[:32] or "topic"
+    normalized = re.sub(r"[^a-z0-9]+", "_", topic.lower()).strip("_")[:24] or "topic"
     topic_hash = hashlib.sha256(topic.strip().lower().encode("utf-8")).hexdigest()[:10]
-    return f"research_{normalized}_{topic_hash}"
+    return f"{collection_prefix()}{normalized}_{topic_hash}"
+
+
+def collection_prefix():
+    """Namespace collections by embedding model and dimensions."""
+    fingerprint = hashlib.sha256(
+        f"{EMBEDDING_MODEL}:{EMBEDDING_DIMENSIONS}".encode()
+    ).hexdigest()[:8]
+    return f"research_{fingerprint}_"
 
 
 def check_chromadb_storage(collection_name="financial_data"):
@@ -126,31 +140,39 @@ def generate_id(text, source_url="", chunk_index=0):
     return hashlib.sha256(identity).hexdigest()
 
 
-def get_openai_embeddings(texts, batch_size=100):
-    """Generate embeddings in provider-sized batches."""
-    embeddings = []
-    for start in range(0, len(texts), batch_size):
-        batch = texts[start:start + batch_size]
-        response = get_openai_client().embeddings.create(model=EMBEDDING_MODEL, input=batch)
-        embeddings.extend(item.embedding for item in response.data)
-    if len(embeddings) != len(texts):
-        raise RuntimeError("Embedding provider returned an unexpected result count")
-    return embeddings
-
-
-def get_openai_embedding(text):
-    """Get embedding using OpenAI"""
+def get_gemini_embeddings(texts, batch_size=100, task_type="RETRIEVAL_DOCUMENT"):
+    """Generate Gemini embeddings in provider-sized batches."""
     try:
-        return get_openai_embeddings([text])[0]
-    except Exception as e:
-        print(f"Error generating embedding: {e}")
-        return None
+        embeddings = []
+        for start in range(0, len(texts), batch_size):
+            batch = texts[start:start + batch_size]
+            response = get_gemini_client().models.embed_content(
+                model=EMBEDDING_MODEL,
+                contents=batch,
+                config=types.EmbedContentConfig(
+                    task_type=task_type,
+                    output_dimensionality=EMBEDDING_DIMENSIONS,
+                ),
+            )
+            embeddings.extend(item.values for item in response.embeddings or [])
+        if len(embeddings) != len(texts):
+            raise ProviderError("Embedding provider returned an unexpected result count")
+        return embeddings
+    except ProviderError:
+        raise
+    except Exception as exc:
+        raise ProviderError("Gemini embedding request failed") from exc
+
+
+def get_gemini_embedding(text):
+    """Generate a single Gemini embedding."""
+    return get_gemini_embeddings([text], task_type="RETRIEVAL_QUERY")[0]
 
 
 def check_existing_relevance(collection, query, similarity_threshold=SIMILARITY_THRESHOLD):
     """Check if existing data is relevant enough for the query"""
     try:
-        query_embedding = get_openai_embedding(query)
+        query_embedding = get_gemini_embedding(query)
         if not query_embedding:
             return False, []
 
@@ -181,6 +203,8 @@ def check_existing_relevance(collection, query, similarity_threshold=SIMILARITY_
         print(f"Only {relevant_count} relevant documents found (need at least 3)")
         return False, []
 
+    except ProviderError:
+        raise
     except Exception as e:
         print(f"Error checking existing relevance: {e}")
         return False, []
@@ -213,7 +237,7 @@ def build_vector_store(chunks, collection_name="financial_data", topic=""):
             raise RuntimeError("No non-empty chunks were available for ingestion")
 
         documents = [record[1] for record in records]
-        embeddings = get_openai_embeddings(documents)
+        embeddings = get_gemini_embeddings(documents)
         ids = [record[0] for record in records]
         metadatas = [record[2] for record in records]
         client = get_chroma_client()
@@ -256,6 +280,8 @@ def build_vector_store(chunks, collection_name="financial_data", topic=""):
                     print(f"Could not remove failed staging collection: {cleanup_error}")
                 raise
 
+    except ProviderError:
+        raise
     except Exception as e:
         print(f"Error building vector store: {e}")
         return None
@@ -264,7 +290,7 @@ def build_vector_store(chunks, collection_name="financial_data", topic=""):
 def retrieve(collection, query, top_n=15):
     """Retrieve similar documents from ChromaDB - INCREASED to 15 for better context"""
     try:
-        query_embedding = get_openai_embedding(query)
+        query_embedding = get_gemini_embedding(query)
         if not query_embedding:
             return []
 
@@ -287,6 +313,8 @@ def retrieve(collection, query, top_n=15):
 
         return retrieved_chunks
 
+    except ProviderError:
+        raise
     except Exception as e:
         print(f"Error during retrieval: {e}")
         return []
@@ -316,17 +344,16 @@ Return ONLY a JSON object with column names and descriptions:
 Be specific to the query domain. Return 5-10 relevant columns."""
 
     try:
-        response = get_openai_client().chat.completions.create(
+        response = get_gemini_client().models.generate_content(
             model=LANGUAGE_MODEL,
-            messages=[
-                {"role": "system", "content": "You are a data architect. Return only valid JSON."},
-                {"role": "user", "content": prompt}
-            ],
-            temperature=0.5,
-            response_format={"type": "json_object"},
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                system_instruction="You are a data architect. Return only valid JSON.",
+                response_mime_type="application/json",
+            ),
         )
 
-        response_text = response.choices[0].message.content.strip()
+        response_text = (response.text or "").strip()
         schema = parse_json_object(response_text)
 
         if schema and isinstance(schema.get("columns"), list):
@@ -336,9 +363,8 @@ Be specific to the query domain. Return 5-10 relevant columns."""
             print("Could not infer schema, using default")
             return None
 
-    except Exception as e:
-        print(f"Error inferring schema: {e}")
-        return None
+    except Exception as exc:
+        raise ProviderError("Gemini schema inference failed") from exc
 
 
 def extract_structured_data_with_schema(context, query, schema):
@@ -387,28 +413,23 @@ Context from research sources:
 Extract structured data:"""
 
     try:
-        response = get_openai_client().chat.completions.create(
+        response = get_gemini_client().models.generate_content(
             model=LANGUAGE_MODEL,
-            messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        "You are a data extraction specialist. Return only valid JSON "
-                        "with maximum data rows."
-                    ),
-                },
-                {"role": "user", "content": prompt}
-            ],
-            temperature=0.2,
-            max_tokens=2000,
-            response_format={"type": "json_object"},
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=(
+                    "You are a data extraction specialist. Return only valid JSON "
+                    "with maximum data rows."
+                ),
+                response_mime_type="application/json",
+                max_output_tokens=2000,
+            ),
         )
 
-        return response.choices[0].message.content
+        return response.text
 
-    except Exception as e:
-        print(f"Error extracting data: {e}")
-        return None
+    except Exception as exc:
+        raise ProviderError("Gemini structured-data extraction failed") from exc
 
 
 def save_response_as_csv(response_text, query, filename=None):
@@ -627,7 +648,7 @@ def research_and_scrape(query):
                     scrape_result = get_firecrawl_client().scrape(
                         url,
                         formats=["markdown"],
-                        timeout=settings.outbound_timeout_seconds,
+                        timeout=settings.outbound_timeout_seconds * 1000,
                     )
 
                     content = (
@@ -701,6 +722,10 @@ def research_and_scrape(query):
 
 def smart_research_pipeline(query):
     """Smart pipeline that checks existing data first - STRICT RAG ONLY"""
+    # Validate both providers before spending scrape credits or modifying storage.
+    get_firecrawl_client()
+    get_gemini_embedding(query)
+
     collection_name = collection_name_for_topic(query)
     collection, existing_count = check_chromadb_storage(collection_name)
 
@@ -763,18 +788,16 @@ Write your summary below:"""
     try:
         # Generate paragraph summary
         print("\nGenerating paragraph summary...")
-        summary_response = get_openai_client().chat.completions.create(
+        summary_response = get_gemini_client().models.generate_content(
             model=LANGUAGE_MODEL,
-            messages=[
-                {
-                    "role": "system",
-                    "content": "You are an expert analyst who writes clear, informative summaries.",
-                },
-                {"role": "user", "content": summary_prompt}
-            ],
-            temperature=0.7
+            contents=summary_prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=(
+                    "You are an expert analyst who writes clear, informative summaries."
+                )
+            ),
         )
-        summary_text = summary_response.choices[0].message.content
+        summary_text = summary_response.text
 
         # Generate structured data with schema
         print("Extracting structured data with inferred schema...")
@@ -782,9 +805,10 @@ Write your summary below:"""
 
         return summary_text, data_text
 
-    except Exception as e:
-        print(f"Error generating responses: {e}")
-        return None, None
+    except ProviderError:
+        raise
+    except Exception as exc:
+        raise ProviderError("Gemini response generation failed") from exc
 
 
 ####################################################################################################
