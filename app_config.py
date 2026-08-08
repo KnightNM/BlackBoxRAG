@@ -49,9 +49,13 @@ class AppSettings:
     firecrawl_api_key: str | None
     embedding_model: str
     embedding_dimensions: int
+    gemini_max_retries: int
     language_model: str
     chroma_db_path: Path
     max_request_chars: int
+    max_research_chunks: int
+    max_chunks_per_source: int
+    min_research_sources: int
     max_research_concurrency: int
     api_rate_limit_per_minute: int
     research_rate_limit_per_hour: int
@@ -77,9 +81,13 @@ def load_settings() -> AppSettings:
         firecrawl_api_key=os.getenv("FIRECRAWL_API_KEY") or None,
         embedding_model=os.getenv("EMBEDDING_MODEL", "gemini-embedding-001"),
         embedding_dimensions=_get_int("EMBEDDING_DIMENSIONS", 768),
+        gemini_max_retries=_get_int("GEMINI_MAX_RETRIES", 6),
         language_model=os.getenv("LANGUAGE_MODEL", "gemini-3.6-flash"),
         chroma_db_path=_resolve_path(os.getenv("CHROMA_PERSIST_DIR", "./chroma_db")),
         max_request_chars=_get_int("MAX_REQUEST_CHARS", 2_000),
+        max_research_chunks=_get_int("MAX_RESEARCH_CHUNKS", 20),
+        max_chunks_per_source=_get_int("MAX_CHUNKS_PER_SOURCE", 8),
+        min_research_sources=_get_int("MIN_RESEARCH_SOURCES", 3),
         max_research_concurrency=_get_int("MAX_RESEARCH_CONCURRENCY", 1),
         api_rate_limit_per_minute=_get_int("API_RATE_LIMIT_PER_MINUTE", 60),
         research_rate_limit_per_hour=_get_int("RESEARCH_RATE_LIMIT_PER_HOUR", 5),
