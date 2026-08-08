@@ -3,7 +3,29 @@ import { Search, FileText, Database, Download, Loader2, AlertCircle, BarChart3, 
 import styles from './RAGResearchSystem.module.css';
 
 // API Configuration
-const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:8000';
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+const REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
+
+const fetchJson = async (path, options = {}) => {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${API_BASE_URL}${path}`, { ...options, signal: controller.signal });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data.detail || `Request failed with status ${response.status}`);
+    }
+    return data;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+};
+
+const escapeCsvCell = (value) => {
+  let text = String(value ?? '');
+  if (/^[=+\-@]/.test(text)) text = `'${text}`;
+  return `"${text.replaceAll('"', '""')}"`;
+};
 
 export default function RAGResearchSystem() {
   const [currentStep, setCurrentStep] = useState('initial');
@@ -16,6 +38,7 @@ export default function RAGResearchSystem() {
   const [storageInfo, setStorageInfo] = useState({ documents: 0, sizeMB: 0 });
   const [searchResults, setSearchResults] = useState([]);
   const [error, setError] = useState('');
+  const [connectionStatus, setConnectionStatus] = useState('checking');
 
   useEffect(() => {
     fetchStorageInfo();
@@ -23,16 +46,13 @@ export default function RAGResearchSystem() {
 
   const fetchStorageInfo = async () => {
     try {
-      const response = await fetch(`${API_BASE_URL}/api/storage`);
-      if (response.ok) {
-        const data = await response.json();
-        setStorageInfo({ documents: data.documents, sizeMB: data.sizeMB });
-        if (data.documents > 0) {
-          setCurrentStep('querying');
-        }
-      }
+      const data = await fetchJson('/api/storage');
+      setStorageInfo({ documents: data.documents, sizeMB: data.sizeMB });
+      setConnectionStatus('online');
     } catch (error) {
       console.error('Failed to fetch storage info:', error);
+      setConnectionStatus('offline');
+      setError(`API unavailable: ${error.message}`);
     }
   };
 
@@ -44,20 +64,15 @@ export default function RAGResearchSystem() {
     setError('');
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/research`, {
+      const data = await fetchJson('/api/research', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ topic: researchTopic }),
       });
-
-      const data = await response.json();
-
-      if (response.ok && data.success) {
+      if (data.success) {
         setStorageInfo({ documents: data.documents, sizeMB: data.sizeMB });
         setCurrentStep('querying');
         setError('');
-      } else {
-        throw new Error(data.detail || 'Research failed');
       }
     } catch (error) {
       console.error('Research failed:', error);
@@ -75,22 +90,17 @@ export default function RAGResearchSystem() {
     setError('');
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/query`, {
+      const data = await fetchJson('/api/query', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query: query, topic: researchTopic }),
       });
-
-      const data = await response.json();
-
-      if (response.ok && data.success) {
+      if (data.success) {
         setSummary(data.summary);
         setSearchResults(data.searchResults || []);
         setCsvHeaders(data.csvHeaders || []);
         setCsvData(data.csvData || []);
         setError('');
-      } else {
-        throw new Error(data.detail || 'Query failed');
       }
     } catch (error) {
       console.error('Query failed:', error);
@@ -106,12 +116,15 @@ export default function RAGResearchSystem() {
 
   const downloadCSV = () => {
     if (!csvHeaders.length || !csvData.length) {
-      alert('No CSV data available to download');
+      setError('No CSV data is available to download yet.');
       return;
     }
 
-    const csvContent = [csvHeaders.join(','), ...csvData.map(row => row.join(','))].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv' });
+    const csvContent = [
+      csvHeaders.map(escapeCsvCell).join(','),
+      ...csvData.map(row => row.map(escapeCsvCell).join(',')),
+    ].join('\r\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
     const url = window.URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -122,7 +135,7 @@ export default function RAGResearchSystem() {
 
   const downloadSummary = () => {
     if (!summary) {
-      alert('No summary available to download');
+      setError('No summary is available to download yet.');
       return;
     }
 
@@ -163,17 +176,17 @@ export default function RAGResearchSystem() {
         </div>
 
         {/* Connection Status */}
-        <div className={styles.statusBadge}>
-          <div className={styles.statusDot} />
-          <span>Connected to API: {API_BASE_URL}</span>
+        <div aria-live="polite" className={`${styles.statusBadge} ${connectionStatus === 'offline' ? styles.statusBadgeOffline : ''}`}>
+          <div className={`${styles.statusDot} ${connectionStatus === 'offline' ? styles.statusDotOffline : ''}`} />
+          <span>{connectionStatus === 'online' ? 'Connected' : connectionStatus === 'offline' ? 'Offline' : 'Checking'}: {API_BASE_URL}</span>
         </div>
 
         {/* Error Display */}
         {error && (
-          <div className={styles.errorBox}>
+          <div className={styles.errorBox} role="alert">
             <AlertCircle className={styles.errorIcon} />
             <span>{error}</span>
-            <button onClick={() => setError('')} className={styles.errorClose}>×</button>
+            <button aria-label="Dismiss error" onClick={() => setError('')} className={styles.errorClose}>×</button>
           </div>
         )}
 
@@ -221,9 +234,10 @@ export default function RAGResearchSystem() {
               <div className={styles.inputGroup}>
                 <input
                   type="text"
+                  aria-label="Research topic"
                   value={researchTopic}
                   onChange={(e) => setResearchTopic(e.target.value)}
-                  onKeyPress={(e) => e.key === 'Enter' && startResearch()}
+                  onKeyDown={(e) => e.key === 'Enter' && startResearch()}
                   placeholder="Try: renewable energy trends, AI market analysis, climate tech funding..."
                   className={styles.input}
                   disabled={isLoading}
@@ -272,7 +286,7 @@ export default function RAGResearchSystem() {
               </div>
               <div className={styles.loadingStep}>
                 <div className={`${styles.loadingDot} ${styles.loadingDot3}`} />
-                <span>Vectorizing with OpenAI embeddings...</span>
+                <span>Vectorizing with Gemini embeddings...</span>
               </div>
             </div>
           </div>
@@ -293,9 +307,10 @@ export default function RAGResearchSystem() {
                     </label>
                     <input
                       type="text"
+                      aria-label="Research question"
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
-                      onKeyPress={(e) => e.key === 'Enter' && executeQuery()}
+                      onKeyDown={(e) => e.key === 'Enter' && executeQuery()}
                       placeholder="Ask me anything about your research..."
                       className={styles.queryInput}
                       disabled={isLoading}
@@ -355,10 +370,15 @@ export default function RAGResearchSystem() {
                         <span className={styles.resultNumber}>#{idx + 1}</span>
                         <div className={styles.resultScore}>
                           <div className={styles.scoreDot} />
-                          <span>{result.similarity.toFixed(3)}</span>
+                          <span>Distance {result.distance.toFixed(3)}</span>
                         </div>
                       </div>
                       <p className={styles.resultText}>{result.text}</p>
+                      {result.sourceUrl && (
+                        <a href={result.sourceUrl} target="_blank" rel="noreferrer" className={styles.resultSource}>
+                          View source
+                        </a>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -442,7 +462,7 @@ export default function RAGResearchSystem() {
         <div className={styles.footer}>
           <div className={styles.footerContent}>
             <span>Powered by</span>
-            <span className={styles.footerBrand}>OpenAI</span>
+            <span className={styles.footerBrand}>Gemini</span>
             <span>×</span>
             <span className={styles.footerBrandPink}>ChromaDB</span>
             <span>×</span>

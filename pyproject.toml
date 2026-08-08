@@ -1,0 +1,46 @@
+[project]
+name = "rag-firecrawl"
+version = "0.1.0"
+description = "Topic-scoped RAG research API backed by Firecrawl, Gemini, and ChromaDB"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  "chromadb>=1.3,<2",
+  "fastapi>=0.121,<1",
+  "firecrawl>=4.5,<5",
+  "google-genai>=1,<2",
+  "pandas>=2.3,<3",
+  "pdfplumber>=0.11,<1",
+  "pymupdf>=1.26,<2",
+  "python-dotenv>=1.2,<2",
+  "requests>=2.32,<3",
+  "uvicorn[standard]>=0.38,<1",
+]
+
+[dependency-groups]
+dev = [
+  "httpx2>=2,<3",
+  "pip-audit>=2.9,<3",
+  "pytest>=9.0.3,<10",
+  "pytest-cov>=7,<8",
+  "ruff>=0.12,<1",
+]
+
+[tool.pytest.ini_options]
+addopts = "-q --strict-markers"
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+ignore = ["S101"]
+
+[tool.coverage.run]
+source = ["app_config", "backend_API", "RAGFirecrawl2", "url_security"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true

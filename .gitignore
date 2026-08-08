@@ -1,0 +1,46 @@
+# Environment variables
+.env
+
+# Database files
+chroma_db/
+
+# Generated knowledge-graph audit output
+graphify-out/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environment
+.venv/
+
+# OS specific files
+.DS_Store
+.idea/
+
+# Distribution / packaging
+dist/
+build/
+*.egg-info/
+
+# Logs
+*.log
+
+# Local development settings
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Frontend build artifacts
+node_modules/
+
+# Generated research exports
+query_result_*.csv
+summary_*.txt
